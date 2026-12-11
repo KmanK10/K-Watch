@@ -173,13 +173,15 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refreshDiagnostics() async {
+    func refreshDiagnostics(includeHistory: Bool = true) async {
         await request("diag.get") { message in
             if case .diagnostics(let diagnostics, _) = message {
                 self.diagnostics = diagnostics
             }
         }
-        await refreshBatteryHistory()
+        if includeHistory {
+            await refreshBatteryHistory()
+        }
     }
 
     func refreshBatteryHistory() async {
@@ -244,7 +246,8 @@ final class AppModel: ObservableObject {
             await refreshSettings()
             await refreshWeather(reason: .connect)
             await refreshHealth()
-            await refreshDiagnostics()
+            // Battery history is large; load it when Diagnostics opens, not on every connect.
+            await refreshDiagnostics(includeHistory: false)
         }
     }
 
