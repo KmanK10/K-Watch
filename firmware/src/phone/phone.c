@@ -131,7 +131,14 @@ typedef struct {
     char name[32];
 } app_name_t;
 
-typedef enum { CMD_MEDIA, CMD_NOTIF_ACTION, CMD_LINK_SPEED, CMD_FORGET } cmd_kind_t;
+typedef enum {
+    CMD_MEDIA,
+    CMD_NOTIF_ACTION,
+    CMD_LINK_SPEED,
+    CMD_FORGET,
+    CMD_START_PAIR,
+    CMD_CANCEL_PAIR,
+} cmd_kind_t;
 
 typedef struct {
     cmd_kind_t kind;
@@ -152,6 +159,9 @@ static bool s_radio_up;
 static bool s_params_pending;
 static int s_params_requested;
 static int s_params_applied = -1;   // 1 fast, 0 slow, -1 unknown
+static bool s_want_pair;            // user tapped Pair phone; advertise until done or canceled
+static bool s_pair_failed;          // last disconnect was from a failed encryption
+static bool s_paired;               // cached bond presence for UI while the radio is off
 
 static service_t s_ancs, s_cts, s_ams;
 static uint16_t s_notif_src, s_notif_src_cccd;
@@ -179,8 +189,26 @@ static phone_media_t s_media;
 
 static void run_step(setup_step_t step);
 static void advertise(bool fast);
+static void stop_advertising(void);
+static bool has_bond(void);
+static bool should_advertise(void);
 static esp_err_t radio_on(void);
 static void radio_off(void);
+
+static bool has_bond(void)
+{
+    int count = 0;
+    if (!s_radio_up || ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &count) != 0) {
+        return s_paired;
+    }
+    s_paired = count > 0;
+    return s_paired;
+}
+
+static bool should_advertise(void)
+{
+    return s_enabled && s_radio_up && (has_bond() || s_want_pair);
+}
 
 static void post(const phone_event_t *evt)
 {
@@ -742,10 +770,11 @@ static void apply_link_params(void)
         .latency = 0,
         .supervision_timeout = BLE_GAP_SUPERVISION_TIMEOUT_MS(4000),
     };
+    // Keep some headroom under Apple's 2s / 6s limits so noisy RF is less likely to time out.
     static const struct ble_gap_upd_params slow = {
-        .itvl_min = BLE_GAP_CONN_ITVL_MS(480),
-        .itvl_max = BLE_GAP_CONN_ITVL_MS(495),
-        .latency = 3,   // 495ms * 4 = 1.98s between forced wakes
+        .itvl_min = BLE_GAP_CONN_ITVL_MS(300),
+        .itvl_max = BLE_GAP_CONN_ITVL_MS(360),
+        .latency = 4,   // 360ms * 5 = 1.8s between forced wakes
         .supervision_timeout = BLE_GAP_SUPERVISION_TIMEOUT_MS(6000),
     };
     // Overlapping update requests can go unanswered and drop the link, so only one at a time.
@@ -847,8 +876,33 @@ static void on_cmd_event(struct ble_npl_event *ev)
         if (cmd.kind == CMD_FORGET) {
             ESP_LOGI(TAG, "forgetting the paired phone");
             ble_store_clear();
+            s_paired = false;
+            s_want_pair = false;
+            s_pair_failed = false;
+            stop_advertising();
+            post_simple(PHONE_EVT_UNPAIRED);
             if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
                 ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+            }
+            continue;
+        }
+        if (cmd.kind == CMD_START_PAIR) {
+            ESP_LOGI(TAG, "pairing mode on");
+            s_want_pair = true;
+            s_pair_failed = false;
+            if (s_conn == BLE_HS_CONN_HANDLE_NONE) {
+                advertise(true);
+            }
+            continue;
+        }
+        if (cmd.kind == CMD_CANCEL_PAIR) {
+            ESP_LOGI(TAG, "pairing mode off");
+            s_want_pair = false;
+            s_pair_failed = false;
+            if (s_conn != BLE_HS_CONN_HANDLE_NONE && !has_bond()) {
+                ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+            } else if (s_conn == BLE_HS_CONN_HANDLE_NONE) {
+                stop_advertising();
             }
             continue;
         }
@@ -901,9 +955,27 @@ void phone_notification_action(uint32_t uid, bool positive)
     send_cmd(&c);
 }
 
+bool phone_is_paired(void)
+{
+    return has_bond();
+}
+
 void phone_forget(void)
 {
+    s_paired = false;
     phone_cmd_t c = {.kind = CMD_FORGET};
+    send_cmd(&c);
+}
+
+void phone_start_pairing(void)
+{
+    phone_cmd_t c = {.kind = CMD_START_PAIR};
+    send_cmd(&c);
+}
+
+void phone_cancel_pairing(void)
+{
+    phone_cmd_t c = {.kind = CMD_CANCEL_PAIR};
     send_cmd(&c);
 }
 
@@ -937,7 +1009,9 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     switch (ev->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (ev->connect.status != 0) {
-            advertise(true);
+            if (should_advertise()) {
+                advertise(true);
+            }
             return 0;
         }
         s_conn = ev->connect.conn_handle;
@@ -958,22 +1032,47 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         s_conn = BLE_HS_CONN_HANDLE_NONE;
         reset_link_state();
         post_simple(PHONE_EVT_DISCONNECTED);
-        advertise(true);
+        if (s_pair_failed || (s_want_pair && !has_bond())) {
+            // Failed or canceled pair: stay quiet until Pair phone is tapped again.
+            s_pair_failed = false;
+            s_want_pair = false;
+            stop_advertising();
+            post_simple(PHONE_EVT_PAIRING_FAILED);
+        } else if (should_advertise()) {
+            advertise(true);
+        } else {
+            stop_advertising();
+        }
         return 0;
 
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (ev->enc_change.status == 0) {
+            s_pair_failed = false;
+            s_want_pair = false;
+            s_paired = true;
             post_simple(PHONE_EVT_SECURED);
             run_step(STEP_ANCS_SVC);
-        } else {
-            ESP_LOGW(TAG, "encryption failed: %d", ev->enc_change.status);
-            post_simple(PHONE_EVT_PAIRING_FAILED);
-            // The phone may have forgotten us; drop our old keys so pairing can start fresh.
-            if (ble_gap_conn_find(ev->enc_change.conn_handle, &desc) == 0) {
-                ble_store_util_delete_peer(&desc.peer_id_addr);
-            }
-            ble_gap_terminate(ev->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            return 0;
         }
+        // HCI status from the controller (0x05 auth fail, 0x06 key missing, 0x07 store full, …).
+        ESP_LOGW(TAG, "encryption failed: HCI 0x%02x", ev->enc_change.status);
+        s_pair_failed = true;
+        s_want_pair = false;
+        // Only throw away keys when they are clearly wrong or the bond table is full.
+        // Wiping on every glitch forces a reconnect loop with a half-paired iPhone.
+        if (ev->enc_change.status == BLE_ERR_AUTH_FAIL ||
+            ev->enc_change.status == BLE_ERR_PINKEY_MISSING ||
+            ev->enc_change.status == BLE_ERR_MEM_CAPACITY) {
+            if (ev->enc_change.status == BLE_ERR_MEM_CAPACITY) {
+                ESP_LOGW(TAG, "bond store full, clearing stored pairings");
+                ble_store_clear();
+                s_paired = false;
+            } else if (ble_gap_conn_find(ev->enc_change.conn_handle, &desc) == 0) {
+                ble_store_util_delete_peer(&desc.peer_id_addr);
+                s_paired = has_bond();
+            }
+        }
+        ble_gap_terminate(ev->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         return 0;
 
     case BLE_GAP_EVENT_PASSKEY_ACTION:
@@ -1025,7 +1124,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_ADV_COMPLETE:
-        if (s_conn == BLE_HS_CONN_HANDLE_NONE) {
+        if (s_conn == BLE_HS_CONN_HANDLE_NONE && should_advertise()) {
             advertise(false);
         }
         return 0;
@@ -1035,11 +1134,16 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     }
 }
 
+static void stop_advertising(void)
+{
+    ble_gap_adv_stop();
+}
+
 // Fast advertising for 30s so pairing and reconnecting are quick, then ~1.2s (Apple's
 // recommended upper end for background advertising).
 static void advertise(bool fast)
 {
-    if (!s_enabled) {
+    if (!should_advertise()) {
         return;
     }
     struct ble_hs_adv_fields fields = {
@@ -1078,9 +1182,13 @@ static void on_sync(void)
 {
     ble_hs_util_ensure_addr(0);
     ble_hs_id_infer_auto(0, &s_own_addr_type);
-    advertise(true);
-    if (s_enabled) {
-        ESP_LOGI(TAG, "advertising as %s", ble_svc_gap_device_name());
+    has_bond();   // refresh s_paired from the store
+    if (should_advertise()) {
+        advertise(true);
+        ESP_LOGI(TAG, "advertising as %s%s", ble_svc_gap_device_name(),
+                 s_want_pair ? " (pairing)" : "");
+    } else {
+        ESP_LOGI(TAG, "Bluetooth ready as %s (not advertising)", ble_svc_gap_device_name());
     }
 }
 
@@ -1121,6 +1229,8 @@ static void radio_off(void)
         return;
     }
     ESP_LOGI(TAG, "Bluetooth off");
+    s_want_pair = false;
+    s_pair_failed = false;
     // Stops advertising and drops links, then ends the host task. Must not run on that task.
     int rc = nimble_port_stop();
     if (rc != 0) {

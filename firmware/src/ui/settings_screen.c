@@ -51,16 +51,20 @@ typedef struct {
     void (*cb)(void);
 } confirm_row_t;
 
-static confirm_row_t s_forget = {
-    .text = "Forget iPhone",
-    .confirm_text = "Tap again to forget",
-    .done_text = "Forgotten",
-};
 static confirm_row_t s_reset = {
     .text = "Factory reset",
     .confirm_text = "Tap again to erase all",
     .done_text = "Erasing...",
 };
+
+// Forget when paired; Pair phone / Waiting… when not.
+static bool s_phone_paired;
+static bool s_phone_waiting;
+static lv_obj_t *s_phone_label;
+static lv_timer_t *s_phone_confirm_timer;
+static void (*s_forget_cb)(void);
+static void (*s_pair_cb)(void);
+static void (*s_cancel_pair_cb)(void);
 
 static uint8_t next_step(const uint8_t *steps, size_t count, uint8_t current)
 {
@@ -201,6 +205,66 @@ static void on_confirm_row(lv_event_t *e)
     }
 }
 
+static void phone_row_label(const char *text)
+{
+    if (s_phone_label) {
+        lv_label_set_text(s_phone_label, text);
+    }
+}
+
+static void clear_phone_confirm(void)
+{
+    if (s_phone_confirm_timer) {
+        lv_timer_delete(s_phone_confirm_timer);
+        s_phone_confirm_timer = NULL;
+    }
+}
+
+static void refresh_phone_row(void)
+{
+    clear_phone_confirm();
+    s_phone_waiting = false;
+    phone_row_label(s_phone_paired ? "Forget iPhone" : "Pair phone");
+}
+
+static void on_phone_confirm_timeout(lv_timer_t *t)
+{
+    (void)t;
+    s_phone_confirm_timer = NULL;
+    refresh_phone_row();
+}
+
+static void on_phone_row(lv_event_t *e)
+{
+    (void)e;
+    if (s_phone_paired) {
+        if (!s_phone_confirm_timer) {
+            phone_row_label("Tap again to forget");
+            s_phone_confirm_timer = lv_timer_create(on_phone_confirm_timeout, CONFIRM_MS, NULL);
+            return;
+        }
+        clear_phone_confirm();
+        s_phone_paired = false;
+        phone_row_label("Pair phone");
+        if (s_forget_cb) {
+            s_forget_cb();
+        }
+        return;
+    }
+    if (s_phone_waiting) {
+        refresh_phone_row();
+        if (s_cancel_pair_cb) {
+            s_cancel_pair_cb();
+        }
+        return;
+    }
+    s_phone_waiting = true;
+    phone_row_label("Waiting...");
+    if (s_pair_cb) {
+        s_pair_cb();
+    }
+}
+
 static lv_obj_t *add_row(const char *name, lv_event_cb_t cb, void *user_data)
 {
     lv_obj_t *row = lv_obj_create(s_page);
@@ -314,7 +378,12 @@ void settings_screen_create(lv_obj_t *parent)
     add_value_row("Starts", ROW_SLEEP_START);
     add_value_row("Ends", ROW_SLEEP_END);
 
-    add_confirm_row(&s_forget);
+    lv_obj_t *phone_row = add_row("", on_phone_row, NULL);
+    s_phone_label = lv_obj_get_child(phone_row, 0);
+    lv_obj_set_style_text_color(s_phone_label, lv_palette_main(LV_PALETTE_RED), 0);
+    lv_obj_align(s_phone_label, LV_ALIGN_CENTER, 0, 0);
+    refresh_phone_row();
+
     add_confirm_row(&s_reset);
 
     s_about = ui_label(s_page, &lv_font_montserrat_14, UI_COLOR_DIM);
@@ -339,9 +408,35 @@ void settings_screen_set_about(const char *text)
     }
 }
 
+void settings_screen_set_phone_paired(bool paired)
+{
+    if (s_phone_paired == paired) {
+        return;
+    }
+    s_phone_paired = paired;
+    refresh_phone_row();
+}
+
+void settings_screen_phone_pair_ended(void)
+{
+    if (!s_phone_paired) {
+        refresh_phone_row();
+    }
+}
+
 void settings_screen_on_forget(void (*cb)(void))
 {
-    s_forget.cb = cb;
+    s_forget_cb = cb;
+}
+
+void settings_screen_on_pair(void (*cb)(void))
+{
+    s_pair_cb = cb;
+}
+
+void settings_screen_on_cancel_pair(void (*cb)(void))
+{
+    s_cancel_pair_cb = cb;
 }
 
 void settings_screen_on_factory_reset(void (*cb)(void))

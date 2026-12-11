@@ -291,7 +291,8 @@ struct BatterySample: Equatable, Identifiable {
     var usb: Bool
     var screenOnSeconds: Int
 
-    var id: Int { time }
+    // Time alone can collide when a few samples land in the same second.
+    var id: String { "\(time)-\(voltageMillivolts)-\(percent)-\(screenOnSeconds)-\(charging)-\(usb)" }
 }
 
 struct BatteryHistory: Equatable {

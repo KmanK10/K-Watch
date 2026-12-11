@@ -68,33 +68,44 @@ struct DiagnosticsView: View {
 
     @ViewBuilder
     private func batteryHistorySection(_ history: BatteryHistory) -> some View {
+        // Wall-clock can jump when CTS syncs, so ring order is not always left-to-right on the chart.
+        let samples = history.samples.sorted { $0.time < $1.time }
         Section("Battery history") {
-            if history.samples.isEmpty {
+            if samples.isEmpty {
                 Text("No samples yet. The watch logs about every \(history.intervalSeconds / 60) minutes once a battery is present.")
                     .foregroundStyle(.secondary)
             } else {
-                Chart(history.samples) { sample in
-                    LineMark(
-                        x: .value("Time", Date(timeIntervalSince1970: TimeInterval(sample.time))),
-                        y: .value("mV", sample.voltageMillivolts)
-                    )
-                    .foregroundStyle(.orange)
-                    if sample.charging {
-                        PointMark(
+                Chart {
+                    ForEach(Array(samples.enumerated()), id: \.offset) { _, sample in
+                        LineMark(
                             x: .value("Time", Date(timeIntervalSince1970: TimeInterval(sample.time))),
                             y: .value("mV", sample.voltageMillivolts)
                         )
-                        .foregroundStyle(.green)
+                        .interpolationMethod(.linear)
+                        .foregroundStyle(.orange)
+                        if sample.charging {
+                            PointMark(
+                                x: .value("Time", Date(timeIntervalSince1970: TimeInterval(sample.time))),
+                                y: .value("mV", sample.voltageMillivolts)
+                            )
+                            .foregroundStyle(.green)
+                        }
                     }
                 }
                 .chartYScale(domain: .automatic(includesZero: false))
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 3)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.hour().minute())
+                    }
+                }
                 .frame(height: 160)
                 .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
 
-                if let first = history.samples.first, let last = history.samples.last {
+                if let first = samples.first, let last = samples.last {
                     row("Span", "\(Format.dayStamp(first.time)) → \(Format.dayStamp(last.time))")
-                    row("Samples", "\(history.samples.count) · every \(history.intervalSeconds / 60) min")
-                    let screen = history.samples.reduce(0) { $0 + $1.screenOnSeconds }
+                    row("Samples", "\(samples.count) · every \(history.intervalSeconds / 60) min")
+                    let screen = samples.reduce(0) { $0 + $1.screenOnSeconds }
                     row("Screen on", Format.uptime(screen))
                     row("Latest", "\(last.percent)% · \(Format.voltage(last.voltageMillivolts))")
                 }

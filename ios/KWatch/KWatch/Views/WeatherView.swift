@@ -17,7 +17,6 @@ struct WeatherView: View {
         }
         .aboveTabBar()
         .background(Color.black)
-        .contentMargins(.bottom, 12, for: .scrollContent)
         .refreshable { await model.refreshWeather(reason: .pull) }
     }
 

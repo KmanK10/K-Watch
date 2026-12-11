@@ -178,6 +178,7 @@ enum MessageCodec {
                 )
             )
         }
+        samples.sort { $0.time < $1.time }
         return BatteryHistory(intervalSeconds: interval, samples: samples)
     }
 

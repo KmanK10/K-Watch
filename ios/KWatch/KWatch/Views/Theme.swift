@@ -9,9 +9,9 @@ enum Theme {
 }
 
 extension View {
-    /// The floating tab bar draws over tab content, so lists need extra room to scroll clear of it.
+    /// Small scroll inset so the last row clears the tab bar without eating the viewport.
     func aboveTabBar() -> some View {
-        padding(.bottom, 92)
+        contentMargins(.bottom, 12, for: .scrollContent)
     }
 }
 

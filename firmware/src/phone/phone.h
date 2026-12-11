@@ -51,7 +51,8 @@ typedef enum {
     PHONE_EVT_DISCONNECTED,
     PHONE_EVT_PASSKEY,          // show `passkey` so it can be typed on the phone
     PHONE_EVT_SECURED,          // link encrypted (new pairing or known phone)
-    PHONE_EVT_PAIRING_FAILED,
+    PHONE_EVT_PAIRING_FAILED,   // encrypt failed or the phone canceled; advertising stops
+    PHONE_EVT_UNPAIRED,         // Forget iPhone cleared the bond; not advertising yet
     PHONE_EVT_NOTIFICATION,
     PHONE_EVT_NOTIFICATION_REMOVED,
     PHONE_EVT_TIME,
@@ -82,7 +83,8 @@ typedef enum {
     PHONE_MEDIA_VOLUME_DOWN = 6,
 } phone_media_cmd_t;
 
-// Starts Bluetooth and advertising. Events are posted to `events` (items are phone_event_t)
+// Starts Bluetooth. Advertising runs when a phone is bonded (reconnect) or after
+// phone_start_pairing(). Events are posted to `events` (items are phone_event_t)
 // from the Bluetooth task.
 esp_err_t phone_init(QueueHandle_t events);
 
@@ -91,9 +93,17 @@ void phone_media_command(phone_media_cmd_t cmd);
 // positive: accept a call. negative: decline a call or clear the notification on the phone.
 void phone_notification_action(uint32_t uid, bool positive);
 
-// Deletes the stored pairing and disconnects, so a phone can pair from scratch.
-// The phone also has to forget the watch in its Bluetooth settings.
+// True when a phone bond is stored (or was, while the radio is briefly off).
+bool phone_is_paired(void);
+
+// Deletes the stored pairing and disconnects. Does not advertise; call phone_start_pairing
+// when the user wants a new phone. Forget the watch on the phone too.
 void phone_forget(void);
+
+// Starts advertising so a phone can pair. Stops again if pairing fails or is canceled.
+void phone_start_pairing(void);
+// Stops a pending pair attempt (no advertising until phone_start_pairing again).
+void phone_cancel_pairing(void);
 
 // Off disconnects, stops advertising and powers the radio down. On brings it back.
 // Can be called before phone_init (remembers the choice until then).

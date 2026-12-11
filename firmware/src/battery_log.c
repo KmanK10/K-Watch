@@ -175,9 +175,20 @@ cJSON *battery_log_json(void)
     if (!arr) {
         return NULL;
     }
-    size_t start = s_ring.count < BATTERY_LOG_CAPACITY ? 0 : s_ring.next;
-    for (size_t i = 0; i < s_ring.count; i++) {
-        const battery_sample_t *s = &s_ring.samples[(start + i) % BATTERY_LOG_CAPACITY];
+    battery_sample_t ordered[BATTERY_LOG_CAPACITY];
+    size_t n = battery_log_copy(ordered, BATTERY_LOG_CAPACITY);
+    // Sort by wall time so a CTS clock jump does not scribble the companion chart.
+    for (size_t i = 1; i < n; i++) {
+        battery_sample_t key = ordered[i];
+        size_t j = i;
+        while (j > 0 && ordered[j - 1].time > key.time) {
+            ordered[j] = ordered[j - 1];
+            j--;
+        }
+        ordered[j] = key;
+    }
+    for (size_t i = 0; i < n; i++) {
+        const battery_sample_t *s = &ordered[i];
         cJSON *o = cJSON_CreateObject();
         if (!o) {
             continue;

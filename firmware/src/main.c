@@ -273,10 +273,17 @@ static void handle_phone_event(const phone_event_t *evt)
     case PHONE_EVT_SECURED:
         ESP_LOGI(TAG, "phone link secured");
         leave_pairing_screen();
+        settings_screen_set_phone_paired(true);
         break;
     case PHONE_EVT_PAIRING_FAILED:
         ESP_LOGW(TAG, "pairing failed");
         leave_pairing_screen();
+        settings_screen_phone_pair_ended();
+        break;
+    case PHONE_EVT_UNPAIRED:
+        ESP_LOGI(TAG, "phone unpaired");
+        leave_pairing_screen();
+        settings_screen_set_phone_paired(false);
         break;
     case PHONE_EVT_NOTIFICATION: {
         const phone_notification_t *n = &evt->notification;
@@ -375,6 +382,7 @@ static void apply_settings(const settings_t *s)
     watchface_set_24h(s->clock_24h);
     watchface_set_dnd(s->dnd);
     phone_set_enabled(s->bluetooth);
+    settings_screen_set_phone_paired(phone_is_paired());
     haptics_set_touch_feedback(s->touch_feedback);
     weather_set_units(s->celsius, s->wind_kmh);
     if (s_screen_on && s_timeout_ms != NO_TIMEOUT) {
@@ -515,6 +523,8 @@ void app_main(void)
     apply_settings(settings_get());
     settings_on_change(apply_settings);
     settings_screen_on_forget(phone_forget);
+    settings_screen_on_pair(phone_start_pairing);
+    settings_screen_on_cancel_pair(phone_cancel_pairing);
     settings_screen_on_factory_reset(factory_reset);
     quick_settings_on_power_off(power_off);
     weather_on_change(on_weather_changed);
@@ -541,6 +551,7 @@ void app_main(void)
     if (phone_init(s_phone_events) != ESP_OK) {
         ESP_LOGE(TAG, "running without Bluetooth");
     }
+    settings_screen_set_phone_paired(phone_is_paired());
 
     while (true) {
         TickType_t wait = run_screen();
