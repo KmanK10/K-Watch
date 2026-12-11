@@ -192,10 +192,10 @@ final class AppModel: ObservableObject {
             if case .batteryHistory(let history, _) = reply {
                 batteryHistory = history
             } else if case .failed(_, _, let message) = reply {
-                appendLog(.error, message)
+                appendLog(.info, message)
             }
         } catch {
-            appendLog(.error, error.localizedDescription)
+            appendLog(.info, error.localizedDescription)
         }
     }
 
