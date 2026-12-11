@@ -41,12 +41,14 @@
 #define NOTIFY_TIMEOUT_MS  10000
 #define ALERT_TIMEOUT_MS   60000
 #define FLASHLIGHT_TIMEOUT_MS (5 * 60 * 1000)
-#define DIM_BEFORE_OFF_MS  2000
+// How long the backlight stays dim before the panel goes fully off.
+#define DIM_BEFORE_OFF_MS  6000
 #define NO_TIMEOUT         UINT32_MAX
 // Steps add up silently while the screen is off, so look at the goal this often until it's met.
 #define GOAL_CHECK_TICKS   pdMS_TO_TICKS(60 * 1000)
 #define WEATHER_SHOW_MAX_S (6 * 3600)
 #define SLEEP_BRIGHTNESS   10   // percent, or less if the normal brightness is lower
+#define POWER_SAVE_BRIGHTNESS 20
 
 static const char *TAG = "k-watch";
 
@@ -72,7 +74,20 @@ static bool quiet(void)
 static uint8_t normal_brightness(void)
 {
     const settings_t *s = settings_get();
-    return s->sleep_mode && s->brightness > SLEEP_BRIGHTNESS ? SLEEP_BRIGHTNESS : s->brightness;
+    uint8_t b = s->brightness;
+    if (s->sleep_mode && b > SLEEP_BRIGHTNESS) {
+        b = SLEEP_BRIGHTNESS;
+    }
+    if (s->power_save && b > POWER_SAVE_BRIGHTNESS) {
+        b = POWER_SAVE_BRIGHTNESS;
+    }
+    return b;
+}
+
+// Sleep and power save both drop the radio. The Bluetooth toggle stays the user's preference.
+static bool radio_wanted(const settings_t *s)
+{
+    return s->bluetooth && !s->sleep_mode && !s->power_save;
 }
 
 // Alarms, timers and the pairing code always take touches, so they can be answered.
@@ -121,6 +136,9 @@ static void refresh_ui(void)
     pmu_status_t p;
     pmu_get_status(&p);
     watchface_set_power(p.battery_percent, p.charging, p.usb_connected);
+    quick_settings_set_battery(p.battery_percent, p.charging);
+    // Host detect only matters while VBUS is up; skip the USJ poll otherwise.
+    watchface_set_usb_host(p.usb_connected && board_usb_host_connected());
     watchface_set_steps(steps_today(), steps_goal());
     watchface_set_alarm(alarms_any_enabled());
     update_weather(false);
@@ -168,13 +186,13 @@ static void screen_off(void)
         alarms_snooze(true);
     }
     s_alarm_ringing = false;
-    // The next wake should show the time, not an old notification or alert.
+    // Drop alerts, but keep whatever screen was open so wake resumes there.
     alert_dismiss();
-    ui_show_home(false);
     s_unlocked = false;
     update_touch_lock();
     // While locked, a touch still wakes the watch face; that's all it does.
-    board_set_touch_wake(settings_get()->tap_to_wake || s_lock_wanted);
+    const settings_t *wake = settings_get();
+    board_set_touch_wake((wake->tap_to_wake && !wake->power_save) || s_lock_wanted);
     board_set_screen_awake(false);
     phone_set_interactive(false);
     steps_save(false);
@@ -218,7 +236,8 @@ static void handle_imu(void)
     uint32_t evt = imu_read_events();
     board_rearm(BOARD_EVT_IMU);
 
-    if ((evt & IMU_EVT_WRIST_TILT) && settings_get()->raise_to_wake && !settings_get()->sleep_mode &&
+    const settings_t *wake = settings_get();
+    if ((evt & IMU_EVT_WRIST_TILT) && wake->raise_to_wake && !wake->sleep_mode && !wake->power_save &&
         !s_screen_on) {
         ESP_LOGI(TAG, "wrist tilt");
         screen_on();
@@ -294,7 +313,7 @@ static void handle_phone_event(const phone_event_t *evt)
             alert_is_showing() || flashlight_is_on()) {
             break;
         }
-        notify_show_card(n->uid);
+        notify_show_popup(n->uid);
         screen_on_for(NOTIFY_TIMEOUT_MS);
         // A call that just started is already in hand on the phone; no need to buzz about it.
         if (settings_get()->notify_vibrate && n->category != PHONE_CAT_ACTIVE_CALL) {
@@ -358,7 +377,7 @@ static TickType_t run_screen(void)
         return portMAX_DELAY;
     }
     update_dimming(inactive);
-    uint32_t dim_at = s_timeout_ms - DIM_BEFORE_OFF_MS;
+    uint32_t dim_at = s_timeout_ms > DIM_BEFORE_OFF_MS ? s_timeout_ms - DIM_BEFORE_OFF_MS : 0;
     uint32_t until_change = inactive < dim_at ? dim_at - inactive : s_timeout_ms - inactive;
     uint32_t ms = next_ms < until_change ? next_ms : until_change;
     return pdMS_TO_TICKS(ms) > 0 ? pdMS_TO_TICKS(ms) : 1;
@@ -371,6 +390,8 @@ static void apply_settings(const settings_t *s)
         display_set_brightness(normal_brightness());
     }
     tint_set(!s->sleep_mode ? TINT_NONE : s->sleep_green ? TINT_GREEN : TINT_RED);
+    board_set_power_save(s->power_save);
+    imu_set_wrist_wake(s->raise_to_wake && !s->sleep_mode && !s->power_save);
     bool lock = s->touch_lock || s->sleep_mode;
     if (lock && !s_lock_wanted) {
         // Locks straight away, on the watch face, even if the button unlocked touch earlier.
@@ -381,7 +402,7 @@ static void apply_settings(const settings_t *s)
     update_touch_lock();
     watchface_set_24h(s->clock_24h);
     watchface_set_dnd(s->dnd);
-    phone_set_enabled(s->bluetooth);
+    phone_set_enabled(radio_wanted(s));
     settings_screen_set_phone_paired(phone_is_paired());
     haptics_set_touch_feedback(s->touch_feedback);
     weather_set_units(s->celsius, s->wind_kmh);

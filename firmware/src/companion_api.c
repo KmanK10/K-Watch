@@ -26,6 +26,8 @@
 // Weather older than this is worth replacing; also the gap between repeated requests.
 #define WEATHER_STALE_S      (30 * 60)
 #define STALE_CHECK_US       (5LL * 60 * 1000 * 1000)
+// Small snapshot so the phone can stay current without asking for everything on open.
+#define STATUS_PUSH_US       (60LL * 1000 * 1000)
 
 #define GOAL_MIN             1000
 #define GOAL_MAX             50000
@@ -36,6 +38,7 @@ static void (*s_on_find)(void);
 static bool s_applying_settings;
 static int64_t s_last_request_us = INT64_MIN / 2;
 static esp_timer_handle_t s_stale_timer;
+static esp_timer_handle_t s_status_timer;
 
 // ---- Sending ----
 
@@ -76,6 +79,32 @@ void companion_api_request_weather(const char *reason)
         s_last_request_us = esp_timer_get_time();
         ESP_LOGI(TAG, "asked for weather (%s)", reason);
     }
+}
+
+// Compact snapshot. The phone caches it so opening the app does not pull everything at once.
+static void push_status(void)
+{
+    if (!phone_companion_ready()) {
+        return;
+    }
+    pmu_status_t p;
+    pmu_get_status(&p);
+    cJSON *msg = cJSON_CreateObject();
+    cJSON_AddStringToObject(msg, "t", "status");
+    cJSON *battery = cJSON_AddObjectToObject(msg, "battery");
+    cJSON_AddNumberToObject(battery, "percent", p.battery_percent);
+    cJSON_AddNumberToObject(battery, "voltage", p.battery_mv);
+    cJSON_AddBoolToObject(battery, "charging", p.charging);
+    cJSON_AddBoolToObject(battery, "usb", p.usb_connected);
+    cJSON_AddNumberToObject(msg, "steps_today", (double)steps_today());
+    cJSON_AddNumberToObject(msg, "uptime", (double)(esp_timer_get_time() / 1000000));
+    send_json(msg);
+}
+
+static void on_status_timer(void *arg)
+{
+    (void)arg;
+    push_status();
 }
 
 // Runs on the esp_timer task; only reads a timestamp and queues a message.
@@ -265,6 +294,7 @@ static cJSON *settings_json(void)
     cJSON_AddBoolToObject(o, "sleep_schedule", s->sleep_schedule);
     cJSON_AddNumberToObject(o, "sleep_start", s->sleep_start);
     cJSON_AddNumberToObject(o, "sleep_end", s->sleep_end);
+    cJSON_AddBoolToObject(o, "power_save", s->power_save);
     return o;
 }
 
@@ -278,7 +308,7 @@ static void read_bool(const cJSON *in, const char *key, bool *field)
 
 static uint8_t nearest_timeout(double seconds)
 {
-    static const uint8_t STEPS[] = {5, 10, 15, 30};
+    static const uint8_t STEPS[] = {10, 15, 30};
     uint8_t best = STEPS[0];
     for (size_t i = 0; i < sizeof(STEPS); i++) {
         if (fabs(seconds - STEPS[i]) < fabs(seconds - best)) {
@@ -323,6 +353,7 @@ static void handle_settings_set(const cJSON *req, int id)
         s.sleep_green = strcmp(sleep_color->valuestring, "green") == 0;
     }
     read_bool(in, "sleep_schedule", &s.sleep_schedule);
+    read_bool(in, "power_save", &s.power_save);
     if (get_number(in, "sleep_start", &v) && v >= 0 && v < 24 * 60) {
         s.sleep_start = (uint16_t)v;
     }
@@ -400,11 +431,15 @@ static void handle_diag(int id)
     reply(msg, "diag.get", id);
 }
 
+// Newest ~12 hours at 5-minute samples. Keeps the BLE reply small enough that a
+// paced notify stream finishes well inside the app's request timeout.
+#define BATTERY_HISTORY_BLE_SAMPLES  144
+
 static void handle_battery_history(int id)
 {
     cJSON *msg = cJSON_CreateObject();
     cJSON_AddNumberToObject(msg, "interval_s", BATTERY_LOG_INTERVAL_S);
-    cJSON_AddItemToObject(msg, "samples", battery_log_json());
+    cJSON_AddItemToObject(msg, "samples", battery_log_json(BATTERY_HISTORY_BLE_SAMPLES));
     reply(msg, "battery.history", id);
 }
 
@@ -469,8 +504,13 @@ void companion_api_on_find(void (*cb)(void))
 
 void companion_api_init(void)
 {
-    const esp_timer_create_args_t args = {.callback = on_stale_timer, .name = "weather_stale"};
-    if (esp_timer_create(&args, &s_stale_timer) == ESP_OK) {
+    const esp_timer_create_args_t stale = {.callback = on_stale_timer, .name = "weather_stale"};
+    if (esp_timer_create(&stale, &s_stale_timer) == ESP_OK) {
         esp_timer_start_periodic(s_stale_timer, STALE_CHECK_US);
+    }
+    // First snapshot after the phone has finished subscribing, then once a minute.
+    const esp_timer_create_args_t status = {.callback = on_status_timer, .name = "status_push"};
+    if (esp_timer_create(&status, &s_status_timer) == ESP_OK) {
+        esp_timer_start_periodic(s_status_timer, STATUS_PUSH_US);
     }
 }

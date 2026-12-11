@@ -34,3 +34,10 @@ void board_set_touch_wake(bool enable);
 
 // Light sleep stops the backlight PWM and SPI, so block it while the screen is on.
 void board_set_screen_awake(bool awake);
+
+// Caps the CPU at 80 MHz. Light sleep stays on either way.
+void board_set_power_save(bool on);
+
+// True while a USB host (e.g. a PC) is sending SOF packets on the S3 USB port.
+// Wall chargers and power-only cables stay false; they only assert VBUS on the PMU.
+bool board_usb_host_connected(void);

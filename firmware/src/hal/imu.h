@@ -15,4 +15,7 @@ esp_err_t imu_init(void);
 // Reads and clears the interrupt flags. Returns a mask of imu_event_t.
 uint32_t imu_read_events(void);
 
+// Wrist-tilt still runs in the sensor when off; it just stops waking the CPU.
+void imu_set_wrist_wake(bool on);
+
 uint32_t imu_get_steps(void);

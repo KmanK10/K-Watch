@@ -187,7 +187,9 @@ final class WatchConnection: NSObject, ObservableObject {
             let known = central.retrievePeripherals(withIdentifiers: [uuid])
             if let peripheral = known.first {
                 record(.info, "Waiting for the remembered watch. The connection stays open until it is back in range.")
+                central.stopScan()
                 connect(peripheral)
+                return
             }
         }
 
@@ -274,7 +276,7 @@ extension WatchConnection: CBCentralManagerDelegate {
         let message = error?.localizedDescription ?? "Could not connect."
         MainActor.assumeIsolated {
             self.record(.info, message)
-            self.lookForWatch()
+            self.scanForWatch()
         }
     }
 
@@ -386,7 +388,19 @@ extension WatchConnection {
         }
     }
 
+    private func scanForWatch() {
+        guard let central, central.state == .poweredOn else { return }
+        record(.info, "Scanning for the companion service.")
+        central.scanForPeripherals(withServices: [CBUUID(string: CompanionUUID.service)], options: nil)
+        setLink(.searching)
+    }
+
     fileprivate func discovered(_ peripheral: CBPeripheral) {
+        if self.peripheral?.identifier == peripheral.identifier,
+           peripheral.state == .connecting || peripheral.state == .connected {
+            central?.stopScan()
+            return
+        }
         record(.info, "Found the watch while scanning.")
         central?.stopScan()
         connect(peripheral)

@@ -8,11 +8,14 @@
 #include "freertos/queue.h"
 #include "nimble/nimble_port.h"
 
-#define MAX_MESSAGE      8192
+// Enough for a full battery.history reply (~576 samples ≈ 45KB of JSON).
+#define MAX_MESSAGE      (48 * 1024)
 #define FLAG_START       0x01
 #define FLAG_END         0x02
 #define OUT_QUEUE_LEN    6
-// Out of Bluetooth buffers: wait this long, then carry on sending.
+// Space notifies by about one connection event. Do not wait on NOTIFY_TX — on this
+// stack it often never arrives for notifications, which used to stall forever.
+#define PACE_MS          20
 #define RETRY_MS         20
 
 static const char *TAG = "companion";
@@ -36,13 +39,14 @@ static char *s_in;
 static size_t s_in_len;
 static bool s_in_started;
 
-// Outgoing messages, sent one chunk at a time from the Bluetooth task.
+// Outgoing messages: one chunk at a time, then a short callout before the next.
 static QueueHandle_t s_out_queue;
 static char *s_out;
 static size_t s_out_len;
 static size_t s_out_sent;
+static bool s_waiting;   // paced / retrying; do not send until the callout fires
 static struct ble_npl_event s_send_event;
-static struct ble_npl_callout s_retry;
+static struct ble_npl_callout s_pace;
 
 static void on_chunk(const uint8_t *data, size_t len)
 {
@@ -134,21 +138,33 @@ static void drop_outgoing(void)
 {
     free(s_out);
     s_out = NULL;
+    s_waiting = false;
+    ble_npl_callout_stop(&s_pace);
     char *msg;
     while (s_out_queue && xQueueReceive(s_out_queue, &msg, 0) == pdTRUE) {
         free(msg);
     }
 }
 
+static void schedule_pump(uint32_t delay_ms)
+{
+    s_waiting = true;
+    ble_npl_callout_reset(&s_pace, ble_npl_time_ms_to_ticks32(delay_ms));
+}
+
 static void pump(void)
 {
     while (s_subscribed) {
+        if (s_waiting) {
+            return;
+        }
         if (!s_out) {
             if (xQueueReceive(s_out_queue, &s_out, 0) != pdTRUE) {
                 return;
             }
             s_out_len = strlen(s_out);
             s_out_sent = 0;
+            ESP_LOGI(TAG, "sending %u bytes", (unsigned)s_out_len);
         }
         // One byte of each chunk is the flags; the ATT header takes 3 more.
         size_t room = ble_att_mtu(s_conn) - 3 - 1;
@@ -161,10 +177,16 @@ static void pump(void)
         struct os_mbuf *om = ble_hs_mbuf_from_flat(chunk, n + 1);
         int rc = om ? ble_gatts_notify_custom(s_conn, s_tx_handle, om) : BLE_HS_ENOMEM;
         if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) {
-            ble_npl_callout_reset(&s_retry, ble_npl_time_ms_to_ticks32(RETRY_MS));
+            if (om) {
+                os_mbuf_free_chain(om);
+            }
+            schedule_pump(RETRY_MS);
             return;
         }
         if (rc != 0) {
+            if (om) {
+                os_mbuf_free_chain(om);
+            }
             ESP_LOGW(TAG, "send failed: %d", rc);
             free(s_out);
             s_out = NULL;
@@ -172,15 +194,24 @@ static void pump(void)
         }
         s_out_sent += n;
         if (s_out_sent == s_out_len) {
+            ESP_LOGI(TAG, "sent %u bytes", (unsigned)s_out_len);
             free(s_out);
             s_out = NULL;
+            // Next queued message, if any, after a beat so the link can breathe.
+            if (uxQueueMessagesWaiting(s_out_queue) > 0) {
+                schedule_pump(PACE_MS);
+            }
+            return;
         }
+        schedule_pump(PACE_MS);
+        return;
     }
 }
 
 static void on_send_event(struct ble_npl_event *ev)
 {
     (void)ev;
+    s_waiting = false;
     pump();
 }
 
@@ -192,7 +223,7 @@ void companion_register(void (*on_message)(char *json))
     }
     // The default event queue is new after each radio start, so rebuild these every time.
     ble_npl_event_init(&s_send_event, on_send_event, NULL);
-    ble_npl_callout_init(&s_retry, nimble_port_get_dflt_eventq(), on_send_event, NULL);
+    ble_npl_callout_init(&s_pace, nimble_port_get_dflt_eventq(), on_send_event, NULL);
     int rc = ble_gatts_count_cfg(s_services);
     if (rc == 0) {
         rc = ble_gatts_add_svcs(s_services);
@@ -211,7 +242,8 @@ void companion_gap_event(const struct ble_gap_event *ev)
             s_subscribed = ev->subscribe.cur_notify;
             ESP_LOGI(TAG, "app %s", s_subscribed ? "connected" : "disconnected");
             if (s_subscribed) {
-                pump();
+                s_waiting = false;
+                ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_send_event);
             } else {
                 drop_outgoing();
             }
@@ -230,7 +262,12 @@ void companion_gap_event(const struct ble_gap_event *ev)
 
 bool companion_send(const char *json)
 {
-    if (!s_subscribed || !s_out_queue) {
+    if (!s_subscribed || !s_out_queue || !json) {
+        return false;
+    }
+    size_t len = strlen(json);
+    if (len == 0 || len > MAX_MESSAGE) {
+        ESP_LOGW(TAG, "outgoing message %u bytes, limit %u", (unsigned)len, (unsigned)MAX_MESSAGE);
         return false;
     }
     char *copy = strdup(json);
@@ -241,7 +278,9 @@ bool companion_send(const char *json)
         free(copy);
         return false;
     }
-    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_send_event);
+    if (!s_waiting && !s_out) {
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_send_event);
+    }
     return true;
 }
 

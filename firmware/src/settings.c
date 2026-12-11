@@ -14,7 +14,7 @@ static const char *TAG = "settings";
 
 static settings_t s_settings = {
     .brightness = 60,
-    .screen_timeout_s = 5,
+    .screen_timeout_s = 10,
     .raise_to_wake = true,
     .tap_to_wake = true,
     .notify_vibrate = true,
@@ -30,6 +30,7 @@ static settings_t s_settings = {
     .sleep_schedule = false,
     .sleep_start = 22 * 60,
     .sleep_end = 7 * 60,
+    .power_save = false,
 };
 static void (*s_on_change)(const settings_t *s);
 static bool s_unsaved;
@@ -57,8 +58,8 @@ void settings_init(void)
     if (s_settings.brightness < 10 || s_settings.brightness > 100) {
         s_settings.brightness = 60;
     }
-    if (s_settings.screen_timeout_s < 5 || s_settings.screen_timeout_s > 30) {
-        s_settings.screen_timeout_s = 5;
+    if (s_settings.screen_timeout_s < 10 || s_settings.screen_timeout_s > 30) {
+        s_settings.screen_timeout_s = 10;
     }
     if (s_settings.sleep_start >= 24 * 60 || s_settings.sleep_end >= 24 * 60) {
         s_settings.sleep_start = 22 * 60;

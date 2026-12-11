@@ -17,6 +17,8 @@
 #define FIRST_VALID_YEAR  2024
 
 #define DEFAULT_GOAL      8000
+// Above this, treat the counter as corrupt (I2C glitch / wrap) rather than a real day.
+#define STEPS_DAY_SANITY  150000u
 
 static const char *TAG = "steps";
 
@@ -143,10 +145,10 @@ void steps_init(void)
         nvs_close(h);
     }
     if (have_count && day == s_day) {
-        s_base = count;
+        s_base = count > STEPS_DAY_SANITY ? 0 : count;
     } else if (have_count) {
         // The watch was off over midnight, so the last day it counted never got recorded.
-        history_record(day, count);
+        history_record(day, count > STEPS_DAY_SANITY ? 0 : count);
     }
     s_saved = s_base;
     s_saved_at_us = esp_timer_get_time();
@@ -155,12 +157,32 @@ void steps_init(void)
 
 uint32_t steps_today(void)
 {
-    return s_base + (imu_get_steps() - s_raw_start);
+    uint32_t raw = imu_get_steps();
+    if (raw < s_raw_start) {
+        // Sensor reset or a glitch that slipped through — keep today's total, rebase the delta.
+        ESP_LOGW(TAG, "step counter went backwards (%lu → %lu), rebasing",
+                 (unsigned long)s_raw_start, (unsigned long)raw);
+        if (s_saved != UINT32_MAX && s_saved <= STEPS_DAY_SANITY) {
+            s_base = s_saved;
+        }
+        s_raw_start = raw;
+        return s_base;
+    }
+    uint32_t total = s_base + (raw - s_raw_start);
+    if (total > STEPS_DAY_SANITY) {
+        ESP_LOGW(TAG, "implausible step total %lu, rebasing", (unsigned long)total);
+        s_raw_start = raw;
+        return s_base <= STEPS_DAY_SANITY ? s_base : 0;
+    }
+    return total;
 }
 
 void steps_save(bool force)
 {
     uint32_t count = steps_today();
+    if (count > STEPS_DAY_SANITY) {
+        return;
+    }
     if (count == s_saved) {
         return;
     }

@@ -90,7 +90,13 @@ final class AppModel: ObservableObject {
 
     func sceneBecameActive() {
         location.requestOneShot()
-        Task { await refreshWeather(reason: .foreground) }
+        Task {
+            // Let the link settle before the forecast write. The watch also pushes a small
+            // status on its own, so this does not have to happen in the connect burst.
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard connection.isReady else { return }
+            await refreshWeather(reason: .foreground)
+        }
     }
 
     func setTemperature(_ unit: TemperatureUnit) {
@@ -246,11 +252,9 @@ final class AppModel: ObservableObject {
     private func watchReady() {
         Task {
             await sendHello()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard connection.isReady else { return }
             await refreshSettings()
-            await refreshWeather(reason: .connect)
-            await refreshHealth()
-            // Battery history is large; load it when Diagnostics opens, not on every connect.
-            await refreshDiagnostics(includeHistory: false)
         }
     }
 
@@ -265,6 +269,16 @@ final class AppModel: ObservableObject {
             Task { await refreshWeather(reason: .watch(reason ?? "")) }
         case .settings(let settings, _):
             applyWatchSettings(settings)
+        case .status(let battery, let steps, let uptime):
+            if var report = diagnostics {
+                report.battery = battery
+                report.uptime = uptime
+                diagnostics = report
+            }
+            if var snapshot = health {
+                snapshot.today = steps
+                health = snapshot
+            }
         case .planned(let type, _):
             appendLog(.info, "\(type) is reserved and not handled yet.")
         case .failed(_, _, let message):

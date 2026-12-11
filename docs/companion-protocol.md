@@ -168,7 +168,8 @@ Both reply with every setting:
   "brightness": 60, "screen_timeout": 10, "raise_to_wake": true, "tap_to_wake": true,
   "notify_vibrate": true, "touch_feedback": true, "clock_24h": false, "dnd": false,
   "bluetooth": true, "step_goal": 8000, "temp_unit": "F", "wind_unit": "mph",
-  "sleep_mode": false, "sleep_color": "red", "sleep_schedule": false, "sleep_start": 1320, "sleep_end": 420
+  "sleep_mode": false, "sleep_color": "red", "sleep_schedule": false, "sleep_start": 1320, "sleep_end": 420,
+  "power_save": false
 }}
 ```
 
@@ -185,7 +186,8 @@ Both reply with every setting:
 | `step_goal` | daily step goal, 1000-50000 |
 | `temp_unit` | `"F"` or `"C"`. Default `"F"` |
 | `wind_unit` | `"mph"` or `"kmh"`. Default `"mph"`. Independent of `temp_unit` |
-| `sleep_mode` | Sleep mode: screen tinted and dim, touch locked, notifications quiet, no raise to wake. Alarms and timers still ring |
+| `sleep_mode` | Sleep mode: screen tinted and dim, touch locked, notifications quiet, no raise to wake, Bluetooth off. Alarms and timers still ring |
+| `power_save` | Bluetooth off, no wrist or tap wake, brightness capped, CPU limited to 80 MHz. More saving than Bluetooth off alone |
 | `sleep_color` | `"red"` or `"green"`, the sleep mode tint. Default `"red"` |
 | `sleep_schedule` | Sleep mode turns on at `sleep_start` and off at `sleep_end` each day |
 | `sleep_start`, `sleep_end` | Minutes after midnight, local time. Defaults 1320 (10 PM) and 420 (7 AM) |
@@ -269,6 +271,16 @@ Reply:
 - `t`: Unix time of the sample (UTC).
 - `p`: percent, or -1 if unknown.
 - `screen_s`: seconds the display was on since the previous sample.
+
+### status
+
+The watch pushes this about once a minute while the app is subscribed, so the phone can
+stay current without requesting everything when it opens. No `"id"` and no reply.
+
+```json
+{"t": "status", "battery": {"percent": 80, "voltage": 4010, "charging": false, "usb": false},
+ "steps_today": 4200, "uptime": 86400}
+```
 
 ### find
 

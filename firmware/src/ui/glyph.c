@@ -36,6 +36,24 @@ static bool in_lock(float x, float y)
     return y < 0.5f && ((x >= 0.26f && x <= 0.36f) || (x >= 0.64f && x <= 0.74f));
 }
 
+// Prongs up, rounded body, short cord — matches the companion plug icon.
+static bool in_plug(float x, float y)
+{
+    if (y >= 0.06f && y <= 0.40f) {
+        if ((x >= 0.28f && x <= 0.40f) || (x >= 0.60f && x <= 0.72f)) {
+            return true;
+        }
+    }
+    if (y >= 0.36f && y <= 0.46f && x >= 0.20f && x <= 0.80f) {
+        return true;
+    }
+    float dx = x - 0.5f, dy = y - 0.46f;
+    if (dy >= 0.0f && dy <= 0.36f && dx * dx + dy * dy <= 0.30f * 0.30f) {
+        return true;
+    }
+    return x >= 0.44f && x <= 0.56f && y >= 0.78f && y <= 0.96f;
+}
+
 static void on_delete(lv_event_t *e)
 {
     lv_draw_buf_destroy(lv_event_get_user_data(e));
@@ -49,7 +67,12 @@ lv_obj_t *glyph_create(lv_obj_t *parent, glyph_t glyph, int32_t size, lv_color_t
     lv_obj_add_event_cb(canvas, on_delete, LV_EVENT_DELETE, buf);
     lv_obj_set_clickable(canvas, false);
 
-    bool (*inside)(float, float) = glyph == GLYPH_MOON ? in_moon : in_lock;
+    bool (*inside)(float, float) = in_lock;
+    if (glyph == GLYPH_MOON) {
+        inside = in_moon;
+    } else if (glyph == GLYPH_PLUG) {
+        inside = in_plug;
+    }
     float step = 1.0f / ((float)size * SAMPLES);
     for (int32_t y = 0; y < size; y++) {
         uint8_t *row = buf->data + y * buf->header.stride;

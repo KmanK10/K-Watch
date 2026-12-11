@@ -12,8 +12,11 @@
 #define COLOR_GOAL_MET lv_color_hex(0x2EBD59)
 
 static lv_obj_t *s_bluetooth;
+static lv_obj_t *s_usb_host;
 static lv_obj_t *s_time;
 static lv_obj_t *s_date;
+static lv_obj_t *s_power_row;
+static lv_obj_t *s_power_plug;
 static lv_obj_t *s_power;
 static lv_obj_t *s_steps;
 static lv_obj_t *s_goal_bar;
@@ -33,6 +36,25 @@ static int s_last_flags = -1;
 static uint32_t s_last_steps = UINT32_MAX;
 static uint32_t s_last_goal;
 static bool s_24h;
+static bool s_bt_on;
+static bool s_usb_host_on;
+static bool s_alarm_on;
+
+static void layout_left_icons(void)
+{
+    int32_t x = 10;
+    if (s_bt_on) {
+        lv_obj_align(s_bluetooth, LV_ALIGN_TOP_LEFT, x, 6);
+        x += 22;
+    }
+    if (s_usb_host_on) {
+        lv_obj_align(s_usb_host, LV_ALIGN_TOP_LEFT, x, 6);
+        x += 22;
+    }
+    if (s_alarm_on) {
+        lv_obj_align(s_alarm, LV_ALIGN_TOP_LEFT, x, 8);
+    }
+}
 
 void watchface_create(lv_obj_t *parent)
 {
@@ -42,8 +64,18 @@ void watchface_create(lv_obj_t *parent)
     s_date = ui_label(parent, &lv_font_montserrat_20, UI_COLOR_ACCENT);
     lv_obj_align(s_date, LV_ALIGN_CENTER, 0, 44);
 
-    s_power = ui_label(parent, &lv_font_montserrat_16, lv_color_white());
-    lv_obj_align(s_power, LV_ALIGN_TOP_RIGHT, -8, 6);
+    s_power_row = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_power_row);
+    lv_obj_set_size(s_power_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_power_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_power_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_power_row, 4, 0);
+    lv_obj_set_scrollable(s_power_row, false);
+    lv_obj_set_clickable(s_power_row, false);
+    lv_obj_align(s_power_row, LV_ALIGN_TOP_RIGHT, -8, 6);
+    s_power_plug = glyph_create(s_power_row, GLYPH_PLUG, 16, lv_color_white());
+    lv_obj_set_hidden(s_power_plug, true);
+    s_power = ui_label(s_power_row, &lv_font_montserrat_16, lv_color_white());
 
     s_steps = ui_label(parent, &lv_font_montserrat_16, UI_COLOR_DIM);
     lv_obj_align(s_steps, LV_ALIGN_CENTER, 0, 76);
@@ -56,14 +88,16 @@ void watchface_create(lv_obj_t *parent)
     lv_obj_set_style_bg_color(s_goal_bar, UI_COLOR_ACCENT, LV_PART_INDICATOR);
     lv_bar_set_range(s_goal_bar, 0, GOAL_BAR_W);
 
-    s_bluetooth = ui_label(parent, &lv_font_montserrat_16, lv_palette_main(LV_PALETTE_BLUE));
+    s_bluetooth = ui_label(parent, &lv_font_montserrat_16, lv_color_white());
     lv_label_set_text(s_bluetooth, LV_SYMBOL_BLUETOOTH);
-    lv_obj_align(s_bluetooth, LV_ALIGN_TOP_LEFT, 10, 6);
     lv_obj_set_hidden(s_bluetooth, true);
+
+    s_usb_host = ui_label(parent, &lv_font_montserrat_16, UI_COLOR_DIM);
+    lv_label_set_text(s_usb_host, LV_SYMBOL_USB);
+    lv_obj_set_hidden(s_usb_host, true);
 
     s_alarm = ui_label(parent, &lv_font_montserrat_14, UI_COLOR_DIM);
     lv_label_set_text(s_alarm, LV_SYMBOL_BELL);
-    lv_obj_align(s_alarm, LV_ALIGN_TOP_LEFT, 32, 8);
     lv_obj_set_hidden(s_alarm, true);
 
     s_dnd = ui_label(parent, &lv_font_montserrat_14, lv_color_hex(0x9C8CFF));
@@ -145,14 +179,32 @@ void watchface_show_unlock_hint(void)
 
 void watchface_set_alarm(bool on)
 {
-    if (lv_obj_is_hidden(s_alarm) == on) {
-        lv_obj_set_hidden(s_alarm, !on);
+    if (s_alarm_on == on) {
+        return;
     }
+    s_alarm_on = on;
+    lv_obj_set_hidden(s_alarm, !on);
+    layout_left_icons();
 }
 
 void watchface_set_connected(bool connected)
 {
+    if (s_bt_on == connected) {
+        return;
+    }
+    s_bt_on = connected;
     lv_obj_set_hidden(s_bluetooth, !connected);
+    layout_left_icons();
+}
+
+void watchface_set_usb_host(bool connected)
+{
+    if (s_usb_host_on == connected) {
+        return;
+    }
+    s_usb_host_on = connected;
+    lv_obj_set_hidden(s_usb_host, !connected);
+    layout_left_icons();
 }
 
 void watchface_set_24h(bool on)
@@ -200,17 +252,20 @@ void watchface_set_time(const struct tm *t)
     }
 }
 
-void watchface_set_power(int battery_percent, bool charging, bool usb_connected)
+void watchface_set_power(int battery_percent, bool charging, bool usb_power)
 {
-    int flags = (charging ? 1 : 0) | (usb_connected ? 2 : 0);
+    int flags = (charging ? 1 : 0) | (usb_power ? 2 : 0);
     if (battery_percent == s_last_percent && flags == s_last_flags) {
         return;
     }
     s_last_percent = battery_percent;
     s_last_flags = flags;
 
+    bool show_plug = usb_power && !charging;
+    lv_obj_set_hidden(s_power_plug, !show_plug);
+
     if (battery_percent < 0) {
-        lv_label_set_text(s_power, usb_connected ? LV_SYMBOL_USB " USB" : "--");
+        lv_label_set_text(s_power, show_plug ? "" : (usb_power ? "USB" : "--"));
     } else if (charging) {
         lv_label_set_text_fmt(s_power, LV_SYMBOL_CHARGE " %d%%", battery_percent);
     } else {

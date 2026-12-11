@@ -169,7 +169,7 @@ size_t battery_log_copy(battery_sample_t *out, size_t max)
     return n;
 }
 
-cJSON *battery_log_json(void)
+cJSON *battery_log_json(size_t max_samples)
 {
     cJSON *arr = cJSON_CreateArray();
     if (!arr) {
@@ -187,7 +187,11 @@ cJSON *battery_log_json(void)
         }
         ordered[j] = key;
     }
-    for (size_t i = 0; i < n; i++) {
+    size_t start = 0;
+    if (max_samples > 0 && n > max_samples) {
+        start = n - max_samples;
+    }
+    for (size_t i = start; i < n; i++) {
         const battery_sample_t *s = &ordered[i];
         cJSON *o = cJSON_CreateObject();
         if (!o) {

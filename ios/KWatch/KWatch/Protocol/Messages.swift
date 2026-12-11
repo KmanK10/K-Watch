@@ -321,6 +321,7 @@ enum IncomingMessage {
     case health(HealthSnapshot, replyID: Int)
     case diagnostics(Diagnostics, replyID: Int)
     case batteryHistory(BatteryHistory, replyID: Int)
+    case status(BatteryStatus, stepsToday: Int, uptime: Int)
     case findAck(replyID: Int)
     case failed(type: String, replyID: Int?, message: String)
     case planned(type: String, replyID: Int?)
@@ -335,6 +336,7 @@ enum IncomingMessage {
         case .health(_, let id): return id
         case .diagnostics(_, let id): return id
         case .batteryHistory(_, let id): return id
+        case .status: return nil
         case .findAck(let id): return id
         case .failed(_, let id, _): return id
         case .planned(_, let id): return id

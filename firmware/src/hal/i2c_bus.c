@@ -2,8 +2,10 @@
 
 #include "board_pins.h"
 
-#define I2C_SPEED_HZ   400000
+// 100 kHz is slower but much happier next to the charger — 400 kHz was glitching percent/steps.
+#define I2C_SPEED_HZ   100000
 #define I2C_TIMEOUT_MS 50
+#define I2C_RETRIES    3
 
 static i2c_master_bus_handle_t s_main_bus;
 static i2c_master_bus_handle_t s_touch_bus;
@@ -54,13 +56,27 @@ i2c_master_dev_handle_t i2c_bus_add_touch(uint8_t addr)
 
 esp_err_t i2c_reg_read(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t *data, size_t len)
 {
-    return i2c_master_transmit_receive(dev, &reg, 1, data, len, I2C_TIMEOUT_MS);
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < I2C_RETRIES; i++) {
+        err = i2c_master_transmit_receive(dev, &reg, 1, data, len, I2C_TIMEOUT_MS);
+        if (err == ESP_OK) {
+            return ESP_OK;
+        }
+    }
+    return err;
 }
 
 esp_err_t i2c_reg_write(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t value)
 {
     uint8_t buf[2] = {reg, value};
-    return i2c_master_transmit(dev, buf, sizeof(buf), I2C_TIMEOUT_MS);
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < I2C_RETRIES; i++) {
+        err = i2c_master_transmit(dev, buf, sizeof(buf), I2C_TIMEOUT_MS);
+        if (err == ESP_OK) {
+            return ESP_OK;
+        }
+    }
+    return err;
 }
 
 esp_err_t i2c_reg_update(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t mask, uint8_t value)

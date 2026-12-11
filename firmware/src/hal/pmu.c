@@ -16,7 +16,13 @@
 #define REG_IC_TYPE         0x03
 #define REG_COMMON_CFG      0x10
 #define COMMON_SOFT_PWROFF  (1 << 0)
+#define REG_CHG_GAUGE_WDT   0x18
+#define WDT_EN              (1 << 0)
+#define CELL_CHARGE_EN      (1 << 1)
+#define GAUGE_MODULE_EN     (1 << 3)
 #define REG_VOFF_SET        0x24
+#define REG_PEK_TIME        0x27
+#define PEK_OFF_TIME_10S    (3 << 2)   // bits [3:2] = 11b → 10 s hold to power off
 #define REG_ADC_CTRL        0x30
 #define REG_ADC_VBAT_H      0x34
 #define REG_INTEN1          0x40
@@ -64,12 +70,44 @@
 
 static const char *TAG = "pmu";
 static i2c_master_dev_handle_t s_dev;
+static pmu_status_t s_last;   // last good reading; I2C glitches keep the UI stable
 
-static uint8_t read8(uint8_t reg)
+static bool read8(uint8_t reg, uint8_t *out)
 {
-    uint8_t v = 0;
-    i2c_reg_read(s_dev, reg, &v, 1);
-    return v;
+    return i2c_reg_read(s_dev, reg, out, 1) == ESP_OK;
+}
+
+// Coarse fallback when the gauge returns nonsense (common during charge noise).
+static int percent_from_mv(uint16_t mv)
+{
+    if (mv >= 4150) {
+        return 100;
+    }
+    if (mv >= 4100) {
+        return 90;
+    }
+    if (mv >= 4000) {
+        return 80;
+    }
+    if (mv >= 3900) {
+        return 70;
+    }
+    if (mv >= 3800) {
+        return 55;
+    }
+    if (mv >= 3700) {
+        return 40;
+    }
+    if (mv >= 3600) {
+        return 25;
+    }
+    if (mv >= 3500) {
+        return 15;
+    }
+    if (mv >= 3300) {
+        return 5;
+    }
+    return 0;
 }
 
 esp_err_t pmu_init(void)
@@ -105,6 +143,11 @@ esp_err_t pmu_init(void)
     i2c_reg_update(s_dev, REG_ICC_CHG, 0x1F, ICC_100MA);
     i2c_reg_update(s_dev, REG_ITERM_CHG, 0x0F, ITERM_25MA);
     i2c_reg_update(s_dev, REG_CV_CHG, 0x07, CV_4V2);
+    // Cell charge + gauge on; PMU watchdog off (bit0). A running WDT can kill the rails.
+    i2c_reg_write(s_dev, REG_CHG_GAUGE_WDT, CELL_CHARGE_EN | GAUGE_MODULE_EN);
+    (void)WDT_EN;
+    // Accidental long holds were powering the watch off (~4s default). Prefer 10s.
+    i2c_reg_update(s_dev, REG_PEK_TIME, 0x0C, PEK_OFF_TIME_10S);
 
     // Interrupts: only the ones we act on.
     i2c_reg_write(s_dev, REG_INTEN1, 0x00);
@@ -140,22 +183,46 @@ uint32_t pmu_read_events(void)
 
 void pmu_get_status(pmu_status_t *s)
 {
-    uint8_t st1 = read8(REG_STATUS1);
-    uint8_t st2 = read8(REG_STATUS2);
+    uint8_t st1 = 0, st2 = 0;
+    if (!read8(REG_STATUS1, &st1) || !read8(REG_STATUS2, &st2)) {
+        *s = s_last;
+        return;
+    }
 
     s->usb_connected = (st1 & (1 << 5)) && !(st2 & (1 << 3));
-    s->battery_present = st1 & (1 << 3);
-    s->charging = (st2 >> 5) == 0x01;
+    s->battery_present = (st1 & (1 << 3)) != 0;
+    s->charging = ((st2 >> 5) & 0x03) == 0x01;
 
-    if (s->battery_present) {
-        uint8_t v[2];
-        i2c_reg_read(s_dev, REG_ADC_VBAT_H, v, 2);
-        s->battery_mv = ((v[0] & 0x1F) << 8) | v[1];
-        s->battery_percent = read8(REG_BAT_PERCENT);
-    } else {
+    if (!s->battery_present) {
         s->battery_mv = 0;
         s->battery_percent = -1;
+        s_last = *s;
+        return;
     }
+
+    uint8_t v[2] = {0};
+    uint8_t raw_pct = 0xFF;
+    bool mv_ok = i2c_reg_read(s_dev, REG_ADC_VBAT_H, v, 2) == ESP_OK;
+    bool pct_ok = read8(REG_BAT_PERCENT, &raw_pct);
+    if (!mv_ok || !pct_ok) {
+        *s = s_last;
+        s->usb_connected = (st1 & (1 << 5)) && !(st2 & (1 << 3));
+        s->charging = ((st2 >> 5) & 0x03) == 0x01;
+        s->battery_present = true;
+        return;
+    }
+
+    s->battery_mv = ((v[0] & 0x1F) << 8) | v[1];
+    if (raw_pct <= 100) {
+        s->battery_percent = raw_pct;
+        // Charge noise can report 0% while VBAT is clearly full — trust voltage then.
+        if (raw_pct == 0 && s->battery_mv >= 3900) {
+            s->battery_percent = percent_from_mv(s->battery_mv);
+        }
+    } else {
+        s->battery_percent = percent_from_mv(s->battery_mv);
+    }
+    s_last = *s;
 }
 
 void pmu_set_backlight_power(bool on)

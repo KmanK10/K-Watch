@@ -53,6 +53,19 @@ enum MessageCodec {
                 return .failed(type: type, replyID: replyID, message: "The watch sent a diagnostic report the app could not read.")
             }
             return .diagnostics(diagnostics, replyID: replyID)
+        case "status":
+            guard
+                let batteryObject = object["battery"] as? [String: Any],
+                let percent = intValue(batteryObject["percent"]),
+                let voltage = intValue(batteryObject["voltage"]),
+                let charging = boolValue(batteryObject["charging"]),
+                let usb = boolValue(batteryObject["usb"])
+            else { return .unrecognized(type: type, replyID: nil) }
+            return .status(
+                BatteryStatus(percent: percent, voltageMillivolts: voltage, charging: charging, usb: usb),
+                stepsToday: intValue(object["steps_today"]) ?? 0,
+                uptime: intValue(object["uptime"]) ?? 0
+            )
         case "battery.history":
             guard let replyID, let history = batteryHistory(object) else {
                 return .failed(type: type, replyID: replyID, message: "The watch sent battery history the app could not read.")

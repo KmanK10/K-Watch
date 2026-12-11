@@ -50,6 +50,7 @@ static const char *TAG = "imu";
 static i2c_master_dev_handle_t s_dev;
 static uint8_t s_feature_lsb;
 static uint8_t s_feature_msb;
+static uint32_t s_last_steps;   // last successful counter read
 
 static esp_err_t write_block(uint8_t reg, const uint8_t *data, size_t len)
 {
@@ -162,6 +163,14 @@ esp_err_t imu_init(void)
     return ESP_OK;
 }
 
+void imu_set_wrist_wake(bool on)
+{
+    if (!s_dev) {
+        return;
+    }
+    i2c_reg_write(s_dev, REG_INT1_MAP, on ? INT_TILT : 0);
+}
+
 uint32_t imu_read_events(void)
 {
     if (!s_dev) {
@@ -175,9 +184,13 @@ uint32_t imu_read_events(void)
 uint32_t imu_get_steps(void)
 {
     if (!s_dev) {
-        return 0;
+        return s_last_steps;
     }
     uint8_t d[4] = {0};
-    i2c_reg_read(s_dev, REG_STEP_COUNTER, d, sizeof(d));
-    return d[0] | (d[1] << 8) | (d[2] << 16) | ((uint32_t)d[3] << 24);
+    if (i2c_reg_read(s_dev, REG_STEP_COUNTER, d, sizeof(d)) != ESP_OK) {
+        // A failed read used to look like 0 and blow past the daily goal via underflow.
+        return s_last_steps;
+    }
+    s_last_steps = d[0] | (d[1] << 8) | (d[2] << 16) | ((uint32_t)d[3] << 24);
+    return s_last_steps;
 }

@@ -14,6 +14,9 @@ int notify_count(void);
 // Pop-up card for one stored notification. Tap or swipe right to close it.
 void notify_show_card(uint32_t uid);
 
+// Same card, but it returns to the watch face on its own. Incoming calls stay up.
+void notify_show_popup(uint32_t uid);
+
 // Scrollable list of stored notifications, for the screen grid.
 void notify_list_create(lv_obj_t *parent);
 void notify_list_on_show(void);

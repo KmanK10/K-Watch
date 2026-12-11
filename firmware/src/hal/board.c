@@ -20,6 +20,9 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "touch.h"
+#if defined(BOARD_TWATCH_S3)
+#include "driver/usb_serial_jtag.h"
+#endif
 
 static const char *TAG = "board";
 
@@ -247,4 +250,27 @@ void board_set_screen_awake(bool awake)
     } else {
         esp_pm_lock_release(s_screen_lock);
     }
+}
+
+void board_set_power_save(bool on)
+{
+    esp_pm_config_t pm = {
+        .max_freq_mhz = on ? 80 : 160,
+        .min_freq_mhz = 40,
+        .light_sleep_enable = true,
+    };
+    esp_err_t err = esp_pm_configure(&pm);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "cpu limit: %s", esp_err_to_name(err));
+    }
+}
+
+bool board_usb_host_connected(void)
+{
+#if defined(BOARD_TWATCH_S3)
+    // SOF from a host — not present on a dumb charger even when VBUS is high.
+    return usb_serial_jtag_is_connected();
+#else
+    return false;
+#endif
 }

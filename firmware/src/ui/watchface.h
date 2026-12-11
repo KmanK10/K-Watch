@@ -11,10 +11,13 @@ void watchface_create(lv_obj_t *parent);
 
 // The setters only touch the screen when something visible changed.
 void watchface_set_time(const struct tm *t);
-void watchface_set_power(int battery_percent, bool charging, bool usb_connected);
+// `usb_power` is VBUS (any charger). Charging shows a bolt; powered but idle shows a plug.
+void watchface_set_power(int battery_percent, bool charging, bool usb_power);
 // Also fills the goal bar; it turns green once `steps` reaches `goal`.
 void watchface_set_steps(uint32_t steps, uint32_t goal);
 void watchface_set_connected(bool connected);
+// USB Serial/JTAG host (PC) — shown next to the Bluetooth mark, not for wall power.
+void watchface_set_usb_host(bool connected);
 void watchface_set_24h(bool on);
 void watchface_set_dnd(bool on);
 // A padlock at the top while touches are locked.

@@ -36,4 +36,5 @@ size_t battery_log_count(void);
 size_t battery_log_copy(battery_sample_t *out, size_t max);
 
 // Owns the returned array; caller adds it to a cJSON object and deletes the parent.
-cJSON *battery_log_json(void);
+// If max_samples is 0, includes the whole ring; otherwise the newest max_samples.
+cJSON *battery_log_json(size_t max_samples);

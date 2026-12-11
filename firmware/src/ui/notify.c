@@ -13,6 +13,8 @@
 // Answering a call removes the incoming call and adds an active one straight after. Waiting
 // this long before closing lets the card change over instead of sliding away.
 #define CLOSE_DELAY_MS 1000
+// A popped-up notification returns to the watch face on its own. Calls stay until answered.
+#define POPUP_DISMISS_MS 8000
 
 static phone_notification_t s_items[LIST_MAX];   // newest first
 static int s_count;
@@ -25,6 +27,7 @@ static lv_obj_t *s_card_message;
 static lv_obj_t *s_card_actions;
 static uint32_t s_card_uid;
 static lv_timer_t *s_close_timer;
+static lv_timer_t *s_popup_timer;
 
 static lv_obj_t *s_list;
 static lv_obj_t *s_list_items;
@@ -67,12 +70,37 @@ static bool card_showing(void)
     return s_card && lv_screen_active() == s_card;
 }
 
+static void cancel_popup(void)
+{
+    if (s_popup_timer) {
+        lv_timer_delete(s_popup_timer);
+        s_popup_timer = NULL;
+    }
+}
+
 static void cancel_close(void)
 {
     if (s_close_timer) {
         lv_timer_delete(s_close_timer);
         s_close_timer = NULL;
     }
+    cancel_popup();
+}
+
+static void on_popup_timer(lv_timer_t *t)
+{
+    (void)t;
+    s_popup_timer = NULL;
+    if (card_showing()) {
+        ui_show_home(false);
+    }
+}
+
+static void on_card_pressed(lv_event_t *e)
+{
+    (void)e;
+    // Reading it counts as keeping it open.
+    cancel_popup();
 }
 
 static void on_close_timer(lv_timer_t *t)
@@ -120,6 +148,7 @@ static void create_card(void)
     lv_obj_set_scroll_dir(s_card, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_card, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(s_card, on_card_tap, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_card, on_card_pressed, LV_EVENT_PRESSED, NULL);
     ui_on_swipe(s_card, LV_EVENT_GESTURE_RIGHT, ui_close_overlay);
 
     s_card_app = card_label(&lv_font_montserrat_16, UI_COLOR_ACCENT);
@@ -185,6 +214,21 @@ void notify_show_card(uint32_t uid)
 
     lv_obj_scroll_to_y(s_card, 0, LV_ANIM_OFF);
     ui_show_overlay(s_card);
+}
+
+void notify_show_popup(uint32_t uid)
+{
+    notify_show_card(uid);
+    int i = find(uid);
+    if (i < 0 || !card_showing()) {
+        return;
+    }
+    if (s_items[i].category == PHONE_CAT_INCOMING_CALL) {
+        return;
+    }
+    cancel_popup();
+    s_popup_timer = lv_timer_create(on_popup_timer, POPUP_DISMISS_MS, NULL);
+    lv_timer_set_repeat_count(s_popup_timer, 1);
 }
 
 // ---- List (grid screen) ----

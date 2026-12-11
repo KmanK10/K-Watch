@@ -21,10 +21,11 @@
 #include "ui/tint.h"
 
 #define LCD_HOST           SPI2_HOST
-#define LCD_PCLK_HZ        (40 * 1000 * 1000)
+#define LCD_PCLK_HZ        (60 * 1000 * 1000)
 // The ST7789 has 320 rows of memory; mounted upside down, the visible area starts at row 80.
 #define LCD_Y_GAP          80
-#define DRAW_BUF_LINES     40
+// Half-frame strips (was 40): fewer partial flushes, so swipes to busy screens tear less.
+#define DRAW_BUF_LINES     120
 
 #define BL_TIMER           LEDC_TIMER_0
 #define BL_CHANNEL         LEDC_CHANNEL_0

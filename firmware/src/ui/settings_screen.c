@@ -2,8 +2,13 @@
 
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
+#include <time.h>
 
+#include "battery_log.h"
+#include "hal/pmu.h"
 #include "settings.h"
+#include "ui/screens.h"
 #include "ui/theme.h"
 #include "ui/time_picker.h"
 
@@ -15,7 +20,13 @@
 #define BRIGHTNESS_MIN     10
 #define BRIGHTNESS_STEP    5
 
-static const uint8_t TIMEOUT_STEPS[] = {5, 10, 15, 30};
+#define CHART_H            100
+#define CHART_POINTS       36
+#define CHART_PAD_Y        6
+#define CHART_PAD_LEFT     48   // room for 4-digit mV labels (e.g. 4200)
+#define CHART_PAD_BOTTOM   16   // room for time labels
+
+static const uint8_t TIMEOUT_STEPS[] = {10, 15, 30};
 
 typedef enum {
     ROW_BRIGHTNESS,
@@ -32,14 +43,42 @@ typedef enum {
     ROW_BLUETOOTH,
     ROW_DND,
     ROW_TOUCH_FEEDBACK,
+    ROW_POWER_SAVE,
     ROW_COUNT,
 } row_id_t;
 
-static lv_obj_t *s_page;
-static lv_obj_t *s_values[ROW_COUNT];   // value label or switch
+typedef enum {
+    PAGE_GENERAL,
+    PAGE_DISPLAY,
+    PAGE_SLEEP,
+    PAGE_BATTERY,
+    PAGE_CONNECTIVITY,
+    PAGE_COUNT,
+} page_id_t;
+
+static lv_obj_t *s_page;                 // root Settings menu
+static lv_obj_t *s_build;                // parent while building rows
+static lv_obj_t *s_sub[PAGE_COUNT];
+static lv_obj_t *s_values[ROW_COUNT];    // value label or switch
 static lv_obj_t *s_brightness_slider;
 static lv_obj_t *s_about;
 static char s_about_text[96];
+
+static lv_obj_t *s_bat_percent;
+static lv_obj_t *s_bat_voltage;
+static lv_obj_t *s_bat_state;
+static lv_obj_t *s_bat_samples;
+static lv_obj_t *s_bat_chart;
+static lv_obj_t *s_bat_line;
+static lv_obj_t *s_bat_empty;
+static lv_obj_t *s_bat_dots[CHART_POINTS];
+static lv_obj_t *s_bat_y_hi;
+static lv_obj_t *s_bat_y_lo;
+static lv_obj_t *s_bat_x_left;
+static lv_obj_t *s_bat_x_right;
+static lv_obj_t *s_bat_axis_y;
+static lv_obj_t *s_bat_axis_x;
+static lv_point_precise_t s_bat_pts[CHART_POINTS];
 
 // A red row that needs a second tap within CONFIRM_MS before it acts.
 typedef struct {
@@ -88,6 +127,7 @@ static bool *toggle_field(settings_t *s, row_id_t row)
     case ROW_BLUETOOTH: return &s->bluetooth;
     case ROW_DND: return &s->dnd;
     case ROW_TOUCH_FEEDBACK: return &s->touch_feedback;
+    case ROW_POWER_SAVE: return &s->power_save;
     default: return NULL;
     }
 }
@@ -102,23 +142,194 @@ static void format_time(char *buf, size_t len, uint16_t minutes, bool h24)
     }
 }
 
+static void refresh_battery(void)
+{
+    if (!s_bat_percent) {
+        return;
+    }
+    pmu_status_t p;
+    pmu_get_status(&p);
+    if (p.battery_percent < 0) {
+        lv_label_set_text(s_bat_percent, "—");
+    } else {
+        lv_label_set_text_fmt(s_bat_percent, "%d%%", p.battery_percent);
+    }
+    if (p.battery_mv == 0) {
+        lv_label_set_text(s_bat_voltage, "—");
+    } else {
+        lv_label_set_text_fmt(s_bat_voltage, "%u.%02u V", p.battery_mv / 1000, (p.battery_mv % 1000) / 10);
+    }
+    if (p.charging) {
+        lv_label_set_text(s_bat_state, "Charging");
+    } else if (p.usb_connected) {
+        lv_label_set_text(s_bat_state, "USB power");
+    } else if (!p.battery_present) {
+        lv_label_set_text(s_bat_state, "No battery");
+    } else {
+        lv_label_set_text(s_bat_state, "On battery");
+    }
+    size_t count = battery_log_count();
+    lv_label_set_text_fmt(s_bat_samples, "%u", (unsigned)count);
+
+    battery_sample_t ordered[BATTERY_LOG_CAPACITY];
+    size_t n = battery_log_copy(ordered, BATTERY_LOG_CAPACITY);
+    for (size_t i = 1; i < n; i++) {
+        battery_sample_t key = ordered[i];
+        size_t j = i;
+        while (j > 0 && ordered[j - 1].time > key.time) {
+            ordered[j] = ordered[j - 1];
+            j--;
+        }
+        ordered[j] = key;
+    }
+
+    if (n == 0) {
+        lv_obj_set_hidden(s_bat_line, true);
+        lv_obj_set_hidden(s_bat_axis_y, true);
+        lv_obj_set_hidden(s_bat_axis_x, true);
+        lv_obj_set_hidden(s_bat_y_hi, true);
+        lv_obj_set_hidden(s_bat_y_lo, true);
+        lv_obj_set_hidden(s_bat_x_left, true);
+        lv_obj_set_hidden(s_bat_x_right, true);
+        lv_obj_set_hidden(s_bat_empty, false);
+        for (size_t i = 0; i < CHART_POINTS; i++) {
+            if (s_bat_dots[i]) {
+                lv_obj_set_hidden(s_bat_dots[i], true);
+            }
+        }
+        return;
+    }
+    lv_obj_set_hidden(s_bat_empty, true);
+    lv_obj_set_hidden(s_bat_line, false);
+    lv_obj_set_hidden(s_bat_axis_y, false);
+    lv_obj_set_hidden(s_bat_axis_x, false);
+    lv_obj_set_hidden(s_bat_y_hi, false);
+    lv_obj_set_hidden(s_bat_y_lo, false);
+    lv_obj_set_hidden(s_bat_x_left, false);
+    lv_obj_set_hidden(s_bat_x_right, false);
+
+    size_t points = n < CHART_POINTS ? n : CHART_POINTS;
+    uint16_t lo = 4200, hi = 3000;
+    for (size_t i = 0; i < points; i++) {
+        size_t src = n <= CHART_POINTS ? i : (i * (n - 1)) / (points - 1);
+        uint16_t mv = ordered[src].mv;
+        if (mv > 0 && mv < lo) {
+            lo = mv;
+        }
+        if (mv > hi) {
+            hi = mv;
+        }
+    }
+    if (hi <= lo) {
+        lo = hi > 50 ? hi - 50 : 0;
+        hi = lo + 100;
+    } else {
+        uint16_t pad = (hi - lo) / 10;
+        if (pad < 20) {
+            pad = 20;
+        }
+        if (lo > pad) {
+            lo -= pad;
+        } else {
+            lo = 0;
+        }
+        hi += pad;
+    }
+
+    int32_t w = lv_obj_get_width(s_bat_chart);
+    int32_t h = lv_obj_get_height(s_bat_chart);
+    if (w < 40) {
+        w = CONTENT_W - 24;
+    }
+    if (h < 40) {
+        h = CHART_H;
+    }
+    int32_t plot_x0 = CHART_PAD_LEFT;
+    int32_t plot_y0 = CHART_PAD_Y;
+    int32_t plot_w = w - CHART_PAD_LEFT - 4;
+    int32_t plot_h = h - CHART_PAD_Y - CHART_PAD_BOTTOM;
+    if (plot_w < 8) {
+        plot_w = 8;
+    }
+    if (plot_h < 8) {
+        plot_h = 8;
+    }
+
+    lv_obj_set_pos(s_bat_axis_y, plot_x0, plot_y0);
+    lv_obj_set_size(s_bat_axis_y, 1, plot_h);
+    lv_obj_set_pos(s_bat_axis_x, plot_x0, plot_y0 + plot_h);
+    lv_obj_set_size(s_bat_axis_x, plot_w, 1);
+
+    lv_label_set_text_fmt(s_bat_y_hi, "%u", hi);
+    lv_label_set_text_fmt(s_bat_y_lo, "%u", lo);
+    lv_obj_align_to(s_bat_y_hi, s_bat_axis_y, LV_ALIGN_OUT_LEFT_TOP, -4, -4);
+    lv_obj_align_to(s_bat_y_lo, s_bat_axis_y, LV_ALIGN_OUT_LEFT_BOTTOM, -4, 4);
+
+    bool h24 = settings_get()->clock_24h;
+    char tbuf[16];
+    time_t t0 = (time_t)ordered[0].time;
+    struct tm tm0;
+    localtime_r(&t0, &tm0);
+    format_time(tbuf, sizeof(tbuf), (uint16_t)(tm0.tm_hour * 60 + tm0.tm_min), h24);
+    lv_label_set_text(s_bat_x_left, tbuf);
+    time_t t1 = (time_t)ordered[n - 1].time;
+    struct tm tm1;
+    localtime_r(&t1, &tm1);
+    format_time(tbuf, sizeof(tbuf), (uint16_t)(tm1.tm_hour * 60 + tm1.tm_min), h24);
+    lv_label_set_text(s_bat_x_right, tbuf);
+    lv_obj_align_to(s_bat_x_left, s_bat_axis_x, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 2);
+    lv_obj_align_to(s_bat_x_right, s_bat_axis_x, LV_ALIGN_OUT_BOTTOM_RIGHT, 0, 2);
+
+    for (size_t i = 0; i < points; i++) {
+        size_t src = n <= CHART_POINTS ? i : (i * (n - 1)) / (points - 1);
+        uint16_t mv = ordered[src].mv;
+        int32_t x = points == 1 ? plot_x0 + plot_w / 2
+                                : plot_x0 + (int32_t)(i * (plot_w - 1) / (points - 1));
+        int32_t y = plot_y0 + plot_h - (int32_t)((uint32_t)(mv - lo) * plot_h / (hi - lo));
+        s_bat_pts[i].x = x;
+        s_bat_pts[i].y = y;
+        bool charging = (ordered[src].flags & BATTERY_FLAG_CHARGING) != 0;
+        if (s_bat_dots[i]) {
+            lv_obj_set_pos(s_bat_dots[i], x - 3, y - 3);
+            lv_obj_set_hidden(s_bat_dots[i], !charging);
+        }
+    }
+    for (size_t i = points; i < CHART_POINTS; i++) {
+        if (s_bat_dots[i]) {
+            lv_obj_set_hidden(s_bat_dots[i], true);
+        }
+    }
+    lv_line_set_points(s_bat_line, s_bat_pts, (uint32_t)points);
+}
+
 static void refresh(void)
 {
     settings_t s = *settings_get();
-    lv_label_set_text_fmt(s_values[ROW_BRIGHTNESS], "%d%%", s.brightness);
-    lv_slider_set_value(s_brightness_slider, s.brightness, LV_ANIM_OFF);
-    lv_label_set_text_fmt(s_values[ROW_TIMEOUT], "%d s", s.screen_timeout_s);
-    lv_label_set_text(s_values[ROW_SLEEP_COLOR], s.sleep_green ? "Green" : "Red");
-    char buf[16];
-    format_time(buf, sizeof(buf), s.sleep_start, s.clock_24h);
-    lv_label_set_text(s_values[ROW_SLEEP_START], buf);
-    format_time(buf, sizeof(buf), s.sleep_end, s.clock_24h);
-    lv_label_set_text(s_values[ROW_SLEEP_END], buf);
-    lv_obj_set_hidden(lv_obj_get_parent(s_values[ROW_SLEEP_START]), !s.sleep_schedule);
-    lv_obj_set_hidden(lv_obj_get_parent(s_values[ROW_SLEEP_END]), !s.sleep_schedule);
-    for (row_id_t row = ROW_SLEEP_MODE; row < ROW_COUNT; row++) {
-        lv_obj_set_state(s_values[row], LV_STATE_CHECKED, *toggle_field(&s, row));
+    if (s_values[ROW_BRIGHTNESS]) {
+        lv_label_set_text_fmt(s_values[ROW_BRIGHTNESS], "%d%%", s.brightness);
+        lv_slider_set_value(s_brightness_slider, s.brightness, LV_ANIM_OFF);
     }
+    if (s_values[ROW_TIMEOUT]) {
+        lv_label_set_text_fmt(s_values[ROW_TIMEOUT], "%d s", s.screen_timeout_s);
+    }
+    if (s_values[ROW_SLEEP_COLOR]) {
+        lv_label_set_text(s_values[ROW_SLEEP_COLOR], s.sleep_green ? "Green" : "Red");
+    }
+    if (s_values[ROW_SLEEP_START] && s_values[ROW_SLEEP_END]) {
+        char buf[16];
+        format_time(buf, sizeof(buf), s.sleep_start, s.clock_24h);
+        lv_label_set_text(s_values[ROW_SLEEP_START], buf);
+        format_time(buf, sizeof(buf), s.sleep_end, s.clock_24h);
+        lv_label_set_text(s_values[ROW_SLEEP_END], buf);
+        lv_obj_set_hidden(lv_obj_get_parent(s_values[ROW_SLEEP_START]), !s.sleep_schedule);
+        lv_obj_set_hidden(lv_obj_get_parent(s_values[ROW_SLEEP_END]), !s.sleep_schedule);
+    }
+    for (row_id_t row = ROW_SLEEP_MODE; row < ROW_COUNT; row++) {
+        if (s_values[row]) {
+            lv_obj_set_state(s_values[row], LV_STATE_CHECKED, *toggle_field(&s, row));
+        }
+    }
+    refresh_battery();
 }
 
 static void set_sleep_start(uint16_t minutes)
@@ -161,7 +372,6 @@ static void on_row(lv_event_t *e)
     refresh();
 }
 
-// Brightness follows the finger, but is only written to flash on release.
 static void on_brightness(lv_event_t *e)
 {
     int32_t value = lv_slider_get_value(s_brightness_slider);
@@ -265,9 +475,21 @@ static void on_phone_row(lv_event_t *e)
     }
 }
 
+static void style_scroll_page(lv_obj_t *page)
+{
+    lv_obj_set_scrollable(page, true);
+    lv_obj_set_scroll_dir(page, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(page, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_pad_top(page, 16, 0);
+    lv_obj_set_style_pad_bottom(page, 24, 0);
+    lv_obj_set_style_pad_row(page, 8, 0);
+    lv_obj_set_flex_flow(page, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(page, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+}
+
 static lv_obj_t *add_row(const char *name, lv_event_cb_t cb, void *user_data)
 {
-    lv_obj_t *row = lv_obj_create(s_page);
+    lv_obj_t *row = lv_obj_create(s_build);
     lv_obj_remove_style_all(row);
     lv_obj_set_size(row, CONTENT_W, ROW_H);
     lv_obj_set_style_bg_color(row, UI_COLOR_BUTTON, 0);
@@ -313,7 +535,6 @@ static void add_brightness_row(void)
     lv_obj_set_style_bg_color(slider, UI_COLOR_ACCENT, LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(slider, lv_color_white(), LV_PART_KNOB);
     lv_obj_set_style_pad_all(slider, 6, LV_PART_KNOB);
-    // Easier to grab with a fingertip than the thin bar alone.
     lv_obj_set_ext_click_area(slider, 14);
     lv_obj_add_event_cb(slider, on_brightness, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(slider, on_brightness, LV_EVENT_RELEASED, NULL);
@@ -328,7 +549,6 @@ static void add_toggle_row(const char *name, row_id_t id)
     lv_obj_set_size(sw, 40, 22);
     lv_obj_set_style_bg_color(sw, lv_color_hex(0x5A5A5A), LV_PART_MAIN);
     lv_obj_set_style_bg_color(sw, UI_COLOR_ACCENT, LV_PART_INDICATOR | LV_STATE_CHECKED);
-    // The whole row is the button; the switch only shows the state.
     lv_obj_set_clickable(sw, false);
     lv_obj_align(sw, LV_ALIGN_RIGHT_MID, 0, 0);
     s_values[id] = sw;
@@ -343,46 +563,168 @@ static void add_confirm_row(confirm_row_t *c)
     lv_obj_align(c->label, LV_ALIGN_CENTER, 0, 0);
 }
 
-void settings_screen_create(lv_obj_t *parent)
+static void add_status_row(const char *name, lv_obj_t **value_out)
 {
-    s_page = parent;
-    lv_obj_set_scrollable(s_page, true);
-    lv_obj_set_scroll_dir(s_page, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(s_page, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_style_pad_top(s_page, 16, 0);
-    lv_obj_set_style_pad_bottom(s_page, 24, 0);
-    lv_obj_set_style_pad_row(s_page, 8, 0);
-    lv_obj_set_flex_flow(s_page, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(s_page, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *row = add_row(name, NULL, NULL);
+    lv_obj_set_clickable(row, false);
+    *value_out = ui_label(row, &lv_font_montserrat_16, UI_COLOR_ACCENT);
+    lv_obj_align(*value_out, LV_ALIGN_RIGHT_MID, 0, 0);
+}
 
-    lv_obj_t *heading = ui_label(s_page, &lv_font_montserrat_16, UI_COLOR_ACCENT);
-    lv_label_set_text(heading, LV_SYMBOL_SETTINGS " Settings");
+static void add_heading(const char *text)
+{
+    lv_obj_t *heading = ui_label(s_build, &lv_font_montserrat_16, UI_COLOR_ACCENT);
+    lv_label_set_text(heading, text);
+}
 
+static void on_open_page(lv_event_t *e)
+{
+    page_id_t page = (page_id_t)(uintptr_t)lv_event_get_user_data(e);
+    if (page >= PAGE_COUNT || !s_sub[page]) {
+        return;
+    }
+    if (page == PAGE_BATTERY) {
+        refresh_battery();
+    } else {
+        refresh();
+    }
+    lv_obj_scroll_to_y(s_sub[page], 0, LV_ANIM_OFF);
+    ui_show_overlay(s_sub[page]);
+}
+
+static void add_menu_row(const char *name, page_id_t page)
+{
+    lv_obj_t *row = add_row(name, on_open_page, (void *)(uintptr_t)page);
+    lv_obj_t *arrow = ui_label(row, &lv_font_montserrat_16, UI_COLOR_DIM);
+    lv_label_set_text(arrow, LV_SYMBOL_RIGHT);
+    lv_obj_align(arrow, LV_ALIGN_RIGHT_MID, 0, 0);
+}
+
+static lv_obj_t *make_subpage(const char *title)
+{
+    lv_obj_t *scr = ui_screen_create();
+    style_scroll_page(scr);
+    ui_on_swipe(scr, LV_EVENT_GESTURE_RIGHT, ui_close_overlay);
+    s_build = scr;
+    add_heading(title);
+    return scr;
+}
+
+static lv_obj_t *axis_line(lv_obj_t *parent)
+{
+    lv_obj_t *line = lv_obj_create(parent);
+    lv_obj_remove_style_all(line);
+    lv_obj_set_style_bg_color(line, lv_color_hex(0x6A6A6A), 0);
+    lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(line, false);
+    return line;
+}
+
+static void build_battery_page(void)
+{
+    s_sub[PAGE_BATTERY] = make_subpage("Battery");
+    add_toggle_row("Power saver", ROW_POWER_SAVE);
+    add_status_row("Charge", &s_bat_percent);
+    add_status_row("Voltage", &s_bat_voltage);
+    add_status_row("State", &s_bat_state);
+    // Count of logged voltage samples (about one every 5 minutes).
+    add_status_row("Samples", &s_bat_samples);
+
+    lv_obj_t *card = lv_obj_create(s_build);
+    lv_obj_remove_style_all(card);
+    lv_obj_set_size(card, CONTENT_W, CHART_H + 36);
+    lv_obj_set_style_bg_color(card, UI_COLOR_BUTTON, 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, 12, 0);
+    lv_obj_set_style_pad_all(card, 12, 0);
+    lv_obj_set_scrollable(card, false);
+
+    lv_obj_t *title = ui_label(card, &lv_font_montserrat_14, UI_COLOR_DIM);
+    lv_label_set_text(title, "mV - green is charging");
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    s_bat_chart = lv_obj_create(card);
+    lv_obj_remove_style_all(s_bat_chart);
+    lv_obj_set_size(s_bat_chart, CONTENT_W - 24, CHART_H);
+    lv_obj_align(s_bat_chart, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_scrollable(s_bat_chart, false);
+    // mV labels sit left of the axis; keep them from being clipped by the plot box.
+    lv_obj_add_flag(s_bat_chart, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+
+    s_bat_axis_y = axis_line(s_bat_chart);
+    s_bat_axis_x = axis_line(s_bat_chart);
+
+    s_bat_y_hi = ui_label(s_bat_chart, &lv_font_montserrat_14, UI_COLOR_DIM);
+    s_bat_y_lo = ui_label(s_bat_chart, &lv_font_montserrat_14, UI_COLOR_DIM);
+    s_bat_x_left = ui_label(s_bat_chart, &lv_font_montserrat_14, UI_COLOR_DIM);
+    s_bat_x_right = ui_label(s_bat_chart, &lv_font_montserrat_14, UI_COLOR_DIM);
+
+    s_bat_line = lv_line_create(s_bat_chart);
+    lv_obj_set_style_line_width(s_bat_line, 2, 0);
+    lv_obj_set_style_line_color(s_bat_line, UI_COLOR_ACCENT, 0);
+    lv_obj_set_style_line_rounded(s_bat_line, true, 0);
+
+    for (size_t i = 0; i < CHART_POINTS; i++) {
+        lv_obj_t *dot = lv_obj_create(s_bat_chart);
+        lv_obj_remove_style_all(dot);
+        lv_obj_set_size(dot, 6, 6);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, lv_palette_main(LV_PALETTE_GREEN), 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_set_hidden(dot, true);
+        s_bat_dots[i] = dot;
+    }
+
+    s_bat_empty = ui_label(s_bat_chart, &lv_font_montserrat_14, UI_COLOR_DIM);
+    lv_label_set_text(s_bat_empty, "No samples yet");
+    lv_obj_center(s_bat_empty);
+}
+
+static void build_pages(void)
+{
+    s_sub[PAGE_GENERAL] = make_subpage("General");
     add_toggle_row("Do not disturb", ROW_DND);
-    add_toggle_row("Bluetooth", ROW_BLUETOOTH);
-    add_brightness_row();
-    add_value_row("Screen timeout", ROW_TIMEOUT);
-    add_toggle_row("Raise to wake", ROW_RAISE_TO_WAKE);
-    add_toggle_row("Tap to wake", ROW_TAP_TO_WAKE);
     add_toggle_row("Buzz on notify", ROW_NOTIFY_VIBRATE);
     add_toggle_row("Touch feedback", ROW_TOUCH_FEEDBACK);
     add_toggle_row("24-hour clock", ROW_CLOCK_24H);
 
-    lv_obj_t *sleep_heading = ui_label(s_page, &lv_font_montserrat_14, UI_COLOR_DIM);
-    lv_label_set_text(sleep_heading, "Sleep");
-    lv_obj_set_width(sleep_heading, CONTENT_W - 24);
-    lv_obj_set_style_pad_top(sleep_heading, 8, 0);
+    s_sub[PAGE_DISPLAY] = make_subpage("Display");
+    add_brightness_row();
+    add_value_row("Screen timeout", ROW_TIMEOUT);
+    add_toggle_row("Raise to wake", ROW_RAISE_TO_WAKE);
+    add_toggle_row("Tap to wake", ROW_TAP_TO_WAKE);
+
+    s_sub[PAGE_SLEEP] = make_subpage("Sleep");
     add_toggle_row("Sleep mode", ROW_SLEEP_MODE);
     add_value_row("Colour", ROW_SLEEP_COLOR);
     add_toggle_row("Schedule", ROW_SLEEP_SCHEDULE);
     add_value_row("Starts", ROW_SLEEP_START);
     add_value_row("Ends", ROW_SLEEP_END);
 
+    build_battery_page();
+
+    s_sub[PAGE_CONNECTIVITY] = make_subpage("Connectivity");
+    add_toggle_row("Bluetooth", ROW_BLUETOOTH);
     lv_obj_t *phone_row = add_row("", on_phone_row, NULL);
     s_phone_label = lv_obj_get_child(phone_row, 0);
     lv_obj_set_style_text_color(s_phone_label, lv_palette_main(LV_PALETTE_RED), 0);
     lv_obj_align(s_phone_label, LV_ALIGN_CENTER, 0, 0);
     refresh_phone_row();
+}
+
+void settings_screen_create(lv_obj_t *parent)
+{
+    s_page = parent;
+    style_scroll_page(s_page);
+    s_build = s_page;
+
+    add_heading(LV_SYMBOL_SETTINGS " Settings");
+    add_menu_row("General", PAGE_GENERAL);
+    add_menu_row("Display", PAGE_DISPLAY);
+    add_menu_row("Sleep", PAGE_SLEEP);
+    add_menu_row("Battery", PAGE_BATTERY);
+    add_menu_row("Connectivity", PAGE_CONNECTIVITY);
 
     add_confirm_row(&s_reset);
 
@@ -391,6 +733,7 @@ void settings_screen_create(lv_obj_t *parent)
     lv_obj_set_style_text_align(s_about, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(s_about, s_about_text);
 
+    build_pages();
     refresh();
 }
 

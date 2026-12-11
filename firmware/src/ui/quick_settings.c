@@ -1,5 +1,8 @@
 #include "quick_settings.h"
 
+#include <stdio.h>
+
+#include "battery_life.h"
 #include "settings.h"
 #include "ui/apps.h"
 #include "ui/glyph.h"
@@ -10,8 +13,10 @@
 #define GAP             8
 #define TILE_W          ((240 - 2 * MARGIN - GAP) / 2)
 #define TILE_H          60
-#define GRID_Y          12
-#define SLIDER_Y        (GRID_Y + 2 * TILE_H + 2 * GAP + 4)
+#define HEADER_H        26
+#define GRID_Y          (8 + HEADER_H)
+#define TILE_ROWS       3
+#define SLIDER_Y        (GRID_Y + TILE_ROWS * TILE_H + TILE_ROWS * GAP + 4)
 #define SLIDER_H        44
 #define PILLS_Y         (SLIDER_Y + SLIDER_H + 14)
 #define PILL_H          48
@@ -26,6 +31,7 @@
 typedef enum {
     TOGGLE_DND,
     TOGGLE_SLEEP,
+    TOGGLE_POWER_SAVE,
     TOGGLE_TOUCH_LOCK,
     TOGGLE_COUNT,
 } toggle_id_t;
@@ -33,23 +39,57 @@ typedef enum {
 static const uint32_t ON_COLORS[TOGGLE_COUNT] = {
     [TOGGLE_DND] = 0x7E57C2,
     [TOGGLE_SLEEP] = 0x3949AB,
+    [TOGGLE_POWER_SAVE] = 0x2E7D32,
     [TOGGLE_TOUCH_LOCK] = 0x00897B,
 };
 
 static lv_obj_t *s_page;
 static lv_obj_t *s_toggles[TOGGLE_COUNT];
 static lv_obj_t *s_slider;
+static lv_obj_t *s_header;
 static lv_obj_t *s_power_label;
 static lv_timer_t *s_power_timer;
 static void (*s_on_power_off)(void);
+static int s_percent = -1;
+static bool s_charging;
 
 static bool toggle_value(const settings_t *s, toggle_id_t id)
 {
     switch (id) {
     case TOGGLE_DND: return s->dnd;
     case TOGGLE_SLEEP: return s->sleep_mode;
+    case TOGGLE_POWER_SAVE: return s->power_save;
     case TOGGLE_TOUCH_LOCK: return s->touch_lock;
     default: return false;
+    }
+}
+
+static void update_header(void)
+{
+    if (!s_header) {
+        return;
+    }
+    if (s_percent < 0) {
+        lv_label_set_text(s_header, "--");
+        return;
+    }
+    float days = battery_life_days(s_percent);
+    char life[16];
+    if (days >= 10.0f) {
+        snprintf(life, sizeof(life), "%.0fd", days);
+    } else if (days >= 1.0f) {
+        snprintf(life, sizeof(life), "%.1fd", days);
+    } else {
+        int hours = (int)(days * 24.0f + 0.5f);
+        if (hours < 1) {
+            hours = 1;
+        }
+        snprintf(life, sizeof(life), "%dh", hours);
+    }
+    if (s_charging) {
+        lv_label_set_text_fmt(s_header, LV_SYMBOL_CHARGE " %d%% - %s", s_percent, life);
+    } else {
+        lv_label_set_text_fmt(s_header, "%d%% - %s", s_percent, life);
     }
 }
 
@@ -61,6 +101,7 @@ static void refresh(void)
         lv_obj_set_style_bg_color(s_toggles[id], on ? lv_color_hex(ON_COLORS[id]) : COLOR_OFF, 0);
     }
     lv_slider_set_value(s_slider, s->brightness, LV_ANIM_OFF);
+    update_header();
 }
 
 static void on_toggle(lv_event_t *e)
@@ -70,6 +111,7 @@ static void on_toggle(lv_event_t *e)
     switch (id) {
     case TOGGLE_DND: s.dnd = !s.dnd; break;
     case TOGGLE_SLEEP: s.sleep_mode = !s.sleep_mode; break;
+    case TOGGLE_POWER_SAVE: s.power_save = !s.power_save; break;
     case TOGGLE_TOUCH_LOCK: s.touch_lock = !s.touch_lock; break;
     default: break;
     }
@@ -211,17 +253,26 @@ void quick_settings_create(lv_obj_t *parent)
     lv_obj_set_scroll_chain_ver(parent, true);
     lv_obj_set_style_pad_bottom(parent, BOTTOM_PAD, 0);
 
+    s_header = ui_label(parent, &lv_font_montserrat_16, lv_color_white());
+    lv_obj_set_width(s_header, 240 - 2 * MARGIN);
+    lv_obj_set_style_text_align(s_header, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_header, LV_ALIGN_TOP_MID, 0, 6);
+    update_header();
+
     s_toggles[TOGGLE_DND] = add_tile(parent, 0, 0, LV_SYMBOL_EYE_CLOSE, "DND", lv_color_white(), on_toggle,
                                      (void *)(uintptr_t)TOGGLE_DND);
     s_toggles[TOGGLE_SLEEP] =
         add_tile(parent, 1, 0, NULL, "Sleep", lv_color_white(), on_toggle, (void *)(uintptr_t)TOGGLE_SLEEP);
     lv_obj_align(glyph_create(s_toggles[TOGGLE_SLEEP], GLYPH_MOON, 22, lv_color_white()), LV_ALIGN_LEFT_MID, 14,
                  0);
-    add_tile(parent, 0, 1, LV_SYMBOL_CHARGE, "Light", lv_color_hex(0xFFC107), on_flashlight, NULL);
+    s_toggles[TOGGLE_POWER_SAVE] =
+        add_tile(parent, 0, 1, LV_SYMBOL_BATTERY_EMPTY, "Saver", lv_color_white(), on_toggle,
+                 (void *)(uintptr_t)TOGGLE_POWER_SAVE);
     s_toggles[TOGGLE_TOUCH_LOCK] =
         add_tile(parent, 1, 1, NULL, "Lock", lv_color_white(), on_toggle, (void *)(uintptr_t)TOGGLE_TOUCH_LOCK);
     lv_obj_align(glyph_create(s_toggles[TOGGLE_TOUCH_LOCK], GLYPH_LOCK, 22, lv_color_white()), LV_ALIGN_LEFT_MID,
                  14, 0);
+    add_tile(parent, 0, 2, LV_SYMBOL_CHARGE, "Light", lv_color_hex(0xFFC107), on_flashlight, NULL);
 
     add_brightness(parent);
 
@@ -229,6 +280,13 @@ void quick_settings_create(lv_obj_t *parent)
     s_power_label = add_pill(parent, 1, LV_SYMBOL_POWER " Off", lv_palette_main(LV_PALETTE_RED), on_power);
 
     refresh();
+}
+
+void quick_settings_set_battery(int percent, bool charging)
+{
+    s_percent = percent;
+    s_charging = charging;
+    update_header();
 }
 
 void quick_settings_on_show(void)
