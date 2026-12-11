@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 
+#include "companion_api.h"
 #include "haptics.h"
 #include "phone/phone.h"
 #include "sim.h"
@@ -84,6 +85,22 @@ void phone_forget(void)
 void phone_set_enabled(bool enabled)
 {
     printf("[phone] Bluetooth %s\n", enabled ? "on" : "off");
+}
+
+bool phone_sync(void)
+{
+    printf("[phone] sync\n");
+    return false;
+}
+
+bool phone_companion_ready(void)
+{
+    return false;
+}
+
+void companion_api_request_weather(const char *reason)
+{
+    printf("[phone] weather request %s\n", reason ? reason : "");
 }
 
 static bool s_touch_feedback = true;

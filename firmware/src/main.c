@@ -47,9 +47,6 @@
 // Steps add up silently while the screen is off, so look at the goal this often until it's met.
 #define GOAL_CHECK_TICKS   pdMS_TO_TICKS(60 * 1000)
 #define WEATHER_SHOW_MAX_S (6 * 3600)
-#define SLEEP_BRIGHTNESS   10   // percent, or less if the normal brightness is lower
-#define POWER_SAVE_BRIGHTNESS 20
-
 static const char *TAG = "k-watch";
 
 static QueueHandle_t s_board_events;
@@ -75,13 +72,8 @@ static uint8_t normal_brightness(void)
 {
     const settings_t *s = settings_get();
     uint8_t b = s->brightness;
-    if (s->sleep_mode && b > SLEEP_BRIGHTNESS) {
-        b = SLEEP_BRIGHTNESS;
-    }
-    if (s->power_save && b > POWER_SAVE_BRIGHTNESS) {
-        b = POWER_SAVE_BRIGHTNESS;
-    }
-    return b;
+    uint8_t cap = settings_brightness_cap(s);
+    return b > cap ? cap : b;
 }
 
 // Sleep and power save both drop the radio. The Bluetooth toggle stays the user's preference.
@@ -402,6 +394,7 @@ static void apply_settings(const settings_t *s)
     update_touch_lock();
     watchface_set_24h(s->clock_24h);
     watchface_set_dnd(s->dnd);
+    watchface_set_power_save(s->power_save);
     phone_set_enabled(radio_wanted(s));
     settings_screen_set_phone_paired(phone_is_paired());
     haptics_set_touch_feedback(s->touch_feedback);
@@ -410,6 +403,7 @@ static void apply_settings(const settings_t *s)
         s_timeout_ms = s->screen_timeout_s * 1000;
     }
     companion_api_settings_changed();
+    battery_log_note_power_modes();
 }
 
 static void stop_alarm(void)

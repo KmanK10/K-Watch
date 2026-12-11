@@ -254,6 +254,13 @@ void board_set_screen_awake(bool awake)
 
 void board_set_power_save(bool on)
 {
+    static bool applied;
+    static bool current;
+    if (applied && current == on) {
+        return;
+    }
+    applied = true;
+    current = on;
     esp_pm_config_t pm = {
         .max_freq_mhz = on ? 80 : 160,
         .min_freq_mhz = 40,

@@ -115,3 +115,29 @@ void settings_on_change(void (*cb)(const settings_t *s))
 {
     s_on_change = cb;
 }
+
+bool settings_apply_brightness(uint8_t value, bool commit)
+{
+    uint8_t cap = settings_brightness_cap(&s_settings);
+    if (value > cap) {
+        value = cap;
+    }
+    // The slider is only showing the ceiling. Keep the brighter preference for when the mode ends.
+    if (value >= cap && s_settings.brightness > cap) {
+        return false;
+    }
+    if (value == s_settings.brightness) {
+        if (commit && s_unsaved) {
+            settings_update(&s_settings);
+        }
+        return true;
+    }
+    settings_t next = s_settings;
+    next.brightness = value;
+    if (commit) {
+        settings_update(&next);
+    } else {
+        settings_preview(&next);
+    }
+    return true;
+}

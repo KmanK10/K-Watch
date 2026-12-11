@@ -112,6 +112,10 @@ void phone_set_enabled(bool enabled);
 // A fast connection while the user is interacting, a slow one otherwise.
 void phone_set_interactive(bool interactive);
 
+// Asks the phone again for the time, current notifications, and now-playing.
+// False when the phone link is down.
+bool phone_sync(void);
+
 // Sends a JSON message to the companion app (docs/companion-protocol.md). Any task.
 // False if the app isn't connected.
 bool phone_companion_send(const char *json);

@@ -222,13 +222,16 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(report.batterySamples, 12)
 
         let history = try MessageCodec.decode(Data("""
-        {"t":"battery.history","re":8,"ok":true,"interval_s":300,"samples":[{"t":1790000000,"p":85,"mv":4010,"chg":false,"usb":false,"screen_s":42},{"t":1790000300,"p":84,"mv":3995,"chg":true,"usb":true,"screen_s":0}]}
+        {"t":"battery.history","re":8,"ok":true,"interval_s":300,"samples":[{"t":1790000000,"p":85,"mv":4010,"chg":false,"usb":false,"screen_s":42},{"t":1790000300,"p":84,"mv":3995,"chg":true,"usb":true,"screen_s":0,"ble":false,"saver":true,"sleep":false}]}
         """.utf8))
         guard case .batteryHistory(let bat, 8) = history else { return XCTFail("\(history)") }
         XCTAssertEqual(bat.intervalSeconds, 300)
         XCTAssertEqual(bat.samples.count, 2)
         XCTAssertEqual(bat.samples[0].voltageMillivolts, 4010)
         XCTAssertTrue(bat.samples[1].charging)
+        XCTAssertFalse(bat.samples[0].ble)
+        XCTAssertTrue(bat.samples[1].powerSave)
+        XCTAssertFalse(bat.samples[1].sleepMode)
 
         let request = try MessageCodec.decode(Data("""
         {"t":"weather.request","reason":"stale"}

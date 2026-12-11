@@ -187,7 +187,10 @@ enum MessageCodec {
                     voltageMillivolts: mv,
                     charging: charging,
                     usb: usb,
-                    screenOnSeconds: screen
+                    screenOnSeconds: screen,
+                    ble: boolValue(raw["ble"]) ?? false,
+                    powerSave: boolValue(raw["saver"]) ?? false,
+                    sleepMode: boolValue(raw["sleep"]) ?? false
                 )
             )
         }

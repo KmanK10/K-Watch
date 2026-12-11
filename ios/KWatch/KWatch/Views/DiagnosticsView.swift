@@ -102,19 +102,15 @@ struct DiagnosticsView: View {
                 }
             } else {
                 Chart {
-                    ForEach(Array(samples.enumerated()), id: \.offset) { _, sample in
-                        LineMark(
-                            x: .value("Time", Date(timeIntervalSince1970: TimeInterval(sample.time))),
-                            y: .value("mV", sample.voltageMillivolts)
-                        )
-                        .interpolationMethod(.linear)
-                        .foregroundStyle(.orange)
-                        if sample.charging {
-                            PointMark(
+                    ForEach(voltageRuns(samples)) { run in
+                        ForEach(run.samples) { sample in
+                            LineMark(
                                 x: .value("Time", Date(timeIntervalSince1970: TimeInterval(sample.time))),
-                                y: .value("mV", sample.voltageMillivolts)
+                                y: .value("mV", sample.voltageMillivolts),
+                                series: .value("Run", run.id)
                             )
-                            .foregroundStyle(.green)
+                            .interpolationMethod(.linear)
+                            .foregroundStyle(run.charging ? Color.green : Color.orange)
                         }
                     }
                 }
@@ -132,6 +128,33 @@ struct DiagnosticsView: View {
                 }
             }
         }
+    }
+
+    private struct VoltageRun: Identifiable {
+        let id: Int
+        let charging: Bool
+        let samples: [BatterySample]
+    }
+
+    /// One stretch of the line. A segment is green when either sample was charging, so the
+    /// line stays green for the whole charge instead of marking only the moment it started.
+    private func voltageRuns(_ samples: [BatterySample]) -> [VoltageRun] {
+        guard samples.count >= 2 else { return [] }
+        func segmentCharging(_ index: Int) -> Bool {
+            samples[index].charging || samples[index + 1].charging
+        }
+        var runs: [VoltageRun] = []
+        var start = 0
+        var charging = segmentCharging(0)
+        for index in 1..<(samples.count - 1) {
+            let next = segmentCharging(index)
+            if next == charging { continue }
+            runs.append(VoltageRun(id: start, charging: charging, samples: Array(samples[start...index])))
+            start = index
+            charging = next
+        }
+        runs.append(VoltageRun(id: start, charging: charging, samples: Array(samples[start...])))
+        return runs
     }
 
     private func loadingRow(_ message: String) -> some View {

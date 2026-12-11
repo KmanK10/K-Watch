@@ -11,6 +11,7 @@
 #define HINT_MS        2500
 #define COLOR_GOAL_MET lv_color_hex(0x2EBD59)
 
+static lv_obj_t *s_saver;
 static lv_obj_t *s_bluetooth;
 static lv_obj_t *s_usb_host;
 static lv_obj_t *s_time;
@@ -36,6 +37,7 @@ static int s_last_flags = -1;
 static uint32_t s_last_steps = UINT32_MAX;
 static uint32_t s_last_goal;
 static bool s_24h;
+static bool s_saver_on;
 static bool s_bt_on;
 static bool s_usb_host_on;
 static bool s_alarm_on;
@@ -43,6 +45,10 @@ static bool s_alarm_on;
 static void layout_left_icons(void)
 {
     int32_t x = 10;
+    if (s_saver_on) {
+        lv_obj_align(s_saver, LV_ALIGN_TOP_LEFT, x, 6);
+        x += 22;
+    }
     if (s_bt_on) {
         lv_obj_align(s_bluetooth, LV_ALIGN_TOP_LEFT, x, 6);
         x += 22;
@@ -87,6 +93,10 @@ void watchface_create(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(s_goal_bar, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(s_goal_bar, UI_COLOR_ACCENT, LV_PART_INDICATOR);
     lv_bar_set_range(s_goal_bar, 0, GOAL_BAR_W);
+
+    s_saver = ui_label(parent, &lv_font_montserrat_16, lv_color_hex(0x66BB6A));
+    lv_label_set_text(s_saver, LV_SYMBOL_BATTERY_EMPTY);
+    lv_obj_set_hidden(s_saver, true);
 
     s_bluetooth = ui_label(parent, &lv_font_montserrat_16, lv_color_white());
     lv_label_set_text(s_bluetooth, LV_SYMBOL_BLUETOOTH);
@@ -184,6 +194,16 @@ void watchface_set_alarm(bool on)
     }
     s_alarm_on = on;
     lv_obj_set_hidden(s_alarm, !on);
+    layout_left_icons();
+}
+
+void watchface_set_power_save(bool on)
+{
+    if (s_saver_on == on) {
+        return;
+    }
+    s_saver_on = on;
+    lv_obj_set_hidden(s_saver, !on);
     layout_left_icons();
 }
 

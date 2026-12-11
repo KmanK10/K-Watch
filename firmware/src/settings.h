@@ -26,6 +26,23 @@ typedef struct {
     bool power_save;             // Bluetooth off, no wrist/tap wake, dimmer screen, slower CPU
 } settings_t;
 
+#define SETTINGS_BRIGHTNESS_MIN       10
+#define SETTINGS_SLEEP_BRIGHTNESS     10
+#define SETTINGS_POWER_SAVE_BRIGHTNESS 20
+
+// The brightest the backlight may be right now. Sleep and power save each impose a ceiling.
+static inline uint8_t settings_brightness_cap(const settings_t *s)
+{
+    uint8_t cap = 100;
+    if (s->sleep_mode && cap > SETTINGS_SLEEP_BRIGHTNESS) {
+        cap = SETTINGS_SLEEP_BRIGHTNESS;
+    }
+    if (s->power_save && cap > SETTINGS_POWER_SAVE_BRIGHTNESS) {
+        cap = SETTINGS_POWER_SAVE_BRIGHTNESS;
+    }
+    return cap;
+}
+
 void settings_init(void);
 const settings_t *settings_get(void);
 
@@ -35,3 +52,7 @@ void settings_update(const settings_t *s);
 // Call settings_update when done, or they are lost on restart.
 void settings_preview(const settings_t *s);
 void settings_on_change(void (*cb)(const settings_t *s));
+
+// Writes brightness, snapped to the current ceiling. A slider parked at that ceiling does not
+// replace a brighter saved preference; returns false in that case.
+bool settings_apply_brightness(uint8_t value, bool commit);

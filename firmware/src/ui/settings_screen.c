@@ -69,9 +69,8 @@ static lv_obj_t *s_bat_voltage;
 static lv_obj_t *s_bat_state;
 static lv_obj_t *s_bat_samples;
 static lv_obj_t *s_bat_chart;
-static lv_obj_t *s_bat_line;
+static lv_obj_t *s_bat_segs[CHART_POINTS - 1];
 static lv_obj_t *s_bat_empty;
-static lv_obj_t *s_bat_dots[CHART_POINTS];
 static lv_obj_t *s_bat_y_hi;
 static lv_obj_t *s_bat_y_lo;
 static lv_obj_t *s_bat_x_left;
@@ -79,6 +78,7 @@ static lv_obj_t *s_bat_x_right;
 static lv_obj_t *s_bat_axis_y;
 static lv_obj_t *s_bat_axis_x;
 static lv_point_precise_t s_bat_pts[CHART_POINTS];
+static lv_point_precise_t s_bat_seg_pts[CHART_POINTS - 1][2];
 
 // A red row that needs a second tap within CONFIRM_MS before it acts.
 typedef struct {
@@ -184,7 +184,11 @@ static void refresh_battery(void)
     }
 
     if (n == 0) {
-        lv_obj_set_hidden(s_bat_line, true);
+        for (size_t i = 0; i < CHART_POINTS - 1; i++) {
+            if (s_bat_segs[i]) {
+                lv_obj_set_hidden(s_bat_segs[i], true);
+            }
+        }
         lv_obj_set_hidden(s_bat_axis_y, true);
         lv_obj_set_hidden(s_bat_axis_x, true);
         lv_obj_set_hidden(s_bat_y_hi, true);
@@ -192,15 +196,9 @@ static void refresh_battery(void)
         lv_obj_set_hidden(s_bat_x_left, true);
         lv_obj_set_hidden(s_bat_x_right, true);
         lv_obj_set_hidden(s_bat_empty, false);
-        for (size_t i = 0; i < CHART_POINTS; i++) {
-            if (s_bat_dots[i]) {
-                lv_obj_set_hidden(s_bat_dots[i], true);
-            }
-        }
         return;
     }
     lv_obj_set_hidden(s_bat_empty, true);
-    lv_obj_set_hidden(s_bat_line, false);
     lv_obj_set_hidden(s_bat_axis_y, false);
     lv_obj_set_hidden(s_bat_axis_x, false);
     lv_obj_set_hidden(s_bat_y_hi, false);
@@ -280,34 +278,49 @@ static void refresh_battery(void)
     lv_obj_align_to(s_bat_x_left, s_bat_axis_x, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 2);
     lv_obj_align_to(s_bat_x_right, s_bat_axis_x, LV_ALIGN_OUT_BOTTOM_RIGHT, 0, 2);
 
+    size_t srcs[CHART_POINTS];
     for (size_t i = 0; i < points; i++) {
         size_t src = n <= CHART_POINTS ? i : (i * (n - 1)) / (points - 1);
+        srcs[i] = src;
         uint16_t mv = ordered[src].mv;
         int32_t x = points == 1 ? plot_x0 + plot_w / 2
                                 : plot_x0 + (int32_t)(i * (plot_w - 1) / (points - 1));
         int32_t y = plot_y0 + plot_h - (int32_t)((uint32_t)(mv - lo) * plot_h / (hi - lo));
         s_bat_pts[i].x = x;
         s_bat_pts[i].y = y;
-        bool charging = (ordered[src].flags & BATTERY_FLAG_CHARGING) != 0;
-        if (s_bat_dots[i]) {
-            lv_obj_set_pos(s_bat_dots[i], x - 3, y - 3);
-            lv_obj_set_hidden(s_bat_dots[i], !charging);
-        }
     }
-    for (size_t i = points; i < CHART_POINTS; i++) {
-        if (s_bat_dots[i]) {
-            lv_obj_set_hidden(s_bat_dots[i], true);
+    size_t segs = points > 1 ? points - 1 : 0;
+    for (size_t i = 0; i < segs; i++) {
+        s_bat_seg_pts[i][0] = s_bat_pts[i];
+        s_bat_seg_pts[i][1] = s_bat_pts[i + 1];
+        bool charging = false;
+        for (size_t s = srcs[i]; s <= srcs[i + 1]; s++) {
+            if (ordered[s].flags & BATTERY_FLAG_CHARGING) {
+                charging = true;
+                break;
+            }
         }
+        lv_obj_set_style_line_color(s_bat_segs[i], charging ? lv_color_hex(0x2EBD59) : UI_COLOR_ACCENT, 0);
+        lv_line_set_points(s_bat_segs[i], s_bat_seg_pts[i], 2);
+        lv_obj_set_hidden(s_bat_segs[i], false);
     }
-    lv_line_set_points(s_bat_line, s_bat_pts, (uint32_t)points);
+    for (size_t i = segs; i < CHART_POINTS - 1; i++) {
+        lv_obj_set_hidden(s_bat_segs[i], true);
+    }
 }
 
 static void refresh(void)
 {
     settings_t s = *settings_get();
     if (s_values[ROW_BRIGHTNESS]) {
-        lv_label_set_text_fmt(s_values[ROW_BRIGHTNESS], "%d%%", s.brightness);
-        lv_slider_set_value(s_brightness_slider, s.brightness, LV_ANIM_OFF);
+        uint8_t cap = settings_brightness_cap(&s);
+        if (cap < BRIGHTNESS_MIN) {
+            cap = BRIGHTNESS_MIN;
+        }
+        uint8_t shown = s.brightness > cap ? cap : s.brightness;
+        lv_label_set_text_fmt(s_values[ROW_BRIGHTNESS], "%d%%", shown);
+        lv_slider_set_range(s_brightness_slider, BRIGHTNESS_MIN, cap);
+        lv_slider_set_value(s_brightness_slider, shown, LV_ANIM_OFF);
     }
     if (s_values[ROW_TIMEOUT]) {
         lv_label_set_text_fmt(s_values[ROW_TIMEOUT], "%d s", s.screen_timeout_s);
@@ -376,14 +389,11 @@ static void on_brightness(lv_event_t *e)
 {
     int32_t value = lv_slider_get_value(s_brightness_slider);
     value = (value + BRIGHTNESS_STEP / 2) / BRIGHTNESS_STEP * BRIGHTNESS_STEP;
-    settings_t s = *settings_get();
-    s.brightness = (uint8_t)value;
-    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
-        settings_preview(&s);
-    } else {
-        settings_update(&s);
-    }
-    lv_label_set_text_fmt(s_values[ROW_BRIGHTNESS], "%d%%", s.brightness);
+    settings_apply_brightness((uint8_t)value, lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED);
+    const settings_t *s = settings_get();
+    uint8_t cap = settings_brightness_cap(s);
+    uint8_t shown = s->brightness > cap ? cap : s->brightness;
+    lv_label_set_text_fmt(s_values[ROW_BRIGHTNESS], "%d%%", shown);
 }
 
 static void end_confirm(confirm_row_t *c)
@@ -660,20 +670,13 @@ static void build_battery_page(void)
     s_bat_x_left = ui_label(s_bat_chart, &lv_font_montserrat_14, UI_COLOR_DIM);
     s_bat_x_right = ui_label(s_bat_chart, &lv_font_montserrat_14, UI_COLOR_DIM);
 
-    s_bat_line = lv_line_create(s_bat_chart);
-    lv_obj_set_style_line_width(s_bat_line, 2, 0);
-    lv_obj_set_style_line_color(s_bat_line, UI_COLOR_ACCENT, 0);
-    lv_obj_set_style_line_rounded(s_bat_line, true, 0);
-
-    for (size_t i = 0; i < CHART_POINTS; i++) {
-        lv_obj_t *dot = lv_obj_create(s_bat_chart);
-        lv_obj_remove_style_all(dot);
-        lv_obj_set_size(dot, 6, 6);
-        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(dot, lv_palette_main(LV_PALETTE_GREEN), 0);
-        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-        lv_obj_set_hidden(dot, true);
-        s_bat_dots[i] = dot;
+    for (size_t i = 0; i < CHART_POINTS - 1; i++) {
+        lv_obj_t *seg = lv_line_create(s_bat_chart);
+        lv_obj_set_style_line_width(seg, 2, 0);
+        lv_obj_set_style_line_color(seg, UI_COLOR_ACCENT, 0);
+        lv_obj_set_style_line_rounded(seg, true, 0);
+        lv_obj_set_hidden(seg, true);
+        s_bat_segs[i] = seg;
     }
 
     s_bat_empty = ui_label(s_bat_chart, &lv_font_montserrat_14, UI_COLOR_DIM);

@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "nvs.h"
 #include "pmu.h"
+#include "settings.h"
 
 #define NVS_NS           "batlog"
 #define NVS_KEY          "ring"
@@ -66,6 +67,22 @@ static void load_ring(void)
     nvs_close(h);
 }
 
+static uint8_t power_mode_flags(void)
+{
+    const settings_t *s = settings_get();
+    uint8_t flags = 0;
+    if (s->sleep_mode) {
+        flags |= BATTERY_FLAG_SLEEP;
+    }
+    if (s->power_save) {
+        flags |= BATTERY_FLAG_SAVER;
+    }
+    if (s->bluetooth && !s->sleep_mode && !s->power_save) {
+        flags |= BATTERY_FLAG_BLE;
+    }
+    return flags;
+}
+
 static uint32_t take_screen_on_s(void)
 {
     if (s_screen_on_since_us != 0) {
@@ -91,7 +108,8 @@ static void record(const pmu_status_t *p, bool force_reason)
         .time = (uint32_t)time(NULL),
         .mv = p->battery_mv,
         .percent = (int8_t)(p->battery_percent > 127 ? 127 : p->battery_percent),
-        .flags = (p->charging ? BATTERY_FLAG_CHARGING : 0) | (p->usb_connected ? BATTERY_FLAG_USB : 0),
+        .flags = (p->charging ? BATTERY_FLAG_CHARGING : 0) | (p->usb_connected ? BATTERY_FLAG_USB : 0) |
+                 power_mode_flags(),
         .screen_on_s = (uint16_t)take_screen_on_s(),
     };
 
@@ -106,10 +124,12 @@ static void record(const pmu_status_t *p, bool force_reason)
     s_have_sample = true;
     save_ring();
 
-    ESP_LOGI(TAG, "%s %ld mV %d%% chg=%d usb=%d screen=%us (%u samples)",
+    ESP_LOGI(TAG, "%s %ld mV %d%% chg=%d usb=%d ble=%d saver=%d sleep=%d screen=%us (%u samples)",
              force_reason ? "event" : "sample", (long)sample.mv, (int)sample.percent,
              (sample.flags & BATTERY_FLAG_CHARGING) != 0, (sample.flags & BATTERY_FLAG_USB) != 0,
-             (unsigned)sample.screen_on_s, (unsigned)s_ring.count);
+             (sample.flags & BATTERY_FLAG_BLE) != 0, (sample.flags & BATTERY_FLAG_SAVER) != 0,
+             (sample.flags & BATTERY_FLAG_SLEEP) != 0, (unsigned)sample.screen_on_s,
+             (unsigned)s_ring.count);
 }
 
 void battery_log_init(void)
@@ -147,6 +167,23 @@ void battery_log_poll(bool force)
         return;
     }
     record(&p, force);
+}
+
+void battery_log_note_power_modes(void)
+{
+    uint8_t now = power_mode_flags();
+    uint8_t prev = 0;
+    bool have = s_ring.count > 0;
+    if (have) {
+        size_t latest = s_ring.count < BATTERY_LOG_CAPACITY
+                            ? s_ring.count - 1
+                            : (s_ring.next + BATTERY_LOG_CAPACITY - 1) % BATTERY_LOG_CAPACITY;
+        prev = s_ring.samples[latest].flags & (BATTERY_FLAG_BLE | BATTERY_FLAG_SAVER | BATTERY_FLAG_SLEEP);
+    }
+    if (have && prev == now) {
+        return;
+    }
+    battery_log_poll(true);
 }
 
 size_t battery_log_count(void)
@@ -202,6 +239,9 @@ cJSON *battery_log_json(size_t max_samples)
         cJSON_AddNumberToObject(o, "mv", s->mv);
         cJSON_AddBoolToObject(o, "chg", (s->flags & BATTERY_FLAG_CHARGING) != 0);
         cJSON_AddBoolToObject(o, "usb", (s->flags & BATTERY_FLAG_USB) != 0);
+        cJSON_AddBoolToObject(o, "ble", (s->flags & BATTERY_FLAG_BLE) != 0);
+        cJSON_AddBoolToObject(o, "saver", (s->flags & BATTERY_FLAG_SAVER) != 0);
+        cJSON_AddBoolToObject(o, "sleep", (s->flags & BATTERY_FLAG_SLEEP) != 0);
         cJSON_AddNumberToObject(o, "screen_s", s->screen_on_s);
         cJSON_AddItemToArray(arr, o);
     }

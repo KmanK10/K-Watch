@@ -138,6 +138,7 @@ typedef enum {
     CMD_FORGET,
     CMD_START_PAIR,
     CMD_CANCEL_PAIR,
+    CMD_SYNC,
 } cmd_kind_t;
 
 typedef struct {
@@ -162,6 +163,9 @@ static int s_params_applied = -1;   // 1 fast, 0 slow, -1 unknown
 static bool s_want_pair;            // user tapped Pair phone; advertise until done or canceled
 static bool s_pair_failed;          // last disconnect was from a failed encryption
 static bool s_paired;               // cached bond presence for UI while the radio is off
+static bool s_sync_busy;
+static bool s_sync_pending;
+static int s_sync_step;
 
 static service_t s_ancs, s_cts, s_ams;
 static uint16_t s_notif_src, s_notif_src_cccd;
@@ -188,6 +192,7 @@ static bool s_write_busy;
 static phone_media_t s_media;
 
 static void run_step(setup_step_t step);
+static void sync_advance(void);
 static void advertise(bool fast);
 static void stop_advertising(void);
 static bool has_bond(void);
@@ -244,6 +249,8 @@ static void reset_link_state(void)
     s_remote_cmd = s_remote_cmd_cccd = s_entity = s_entity_cccd = 0;
     s_setup_done = false;
     s_backlog_done = false;
+    s_sync_busy = false;
+    s_sync_pending = false;
     s_params_pending = false;
     s_params_applied = -1;
     s_pending_count = 0;
@@ -284,7 +291,14 @@ static int on_queued_write(uint16_t conn, const struct ble_gatt_error *err,
 
 static void write_pump(void)
 {
+    // A sync read or write is outstanding. Hold the queue so only one ATT request runs.
+    if (s_sync_busy && !s_sync_pending) {
+        return;
+    }
     if (s_write_busy || s_write_count == 0 || s_conn == BLE_HS_CONN_HANDLE_NONE) {
+        if (!s_write_busy && s_write_count == 0 && s_sync_pending && !s_request_active) {
+            sync_advance();
+        }
         return;
     }
     s_write_busy = true;
@@ -391,6 +405,9 @@ static void request_next_notification(void)
         if (!s_backlog_done) {
             s_backlog_done = true;
             apply_link_params();
+        }
+        if (s_sync_pending) {
+            sync_advance();
         }
         return;
     }
@@ -597,6 +614,103 @@ static void on_time_value(const uint8_t *d, size_t len)
     evt.time.tm_sec = d[6];
     evt.time.tm_isdst = -1;
     post(&evt);
+}
+
+// One phone refresh: clock, then notification-source off/on so iOS replays what's current,
+// then the now-playing registration so the track updates.
+static int on_sync_op(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg)
+{
+    (void)conn;
+    (void)arg;
+    if (s_sync_step == 0 && err->status == 0 && attr) {
+        uint8_t buf[10];
+        uint16_t len = 0;
+        if (ble_hs_mbuf_to_flat(attr->om, buf, sizeof(buf), &len) == 0) {
+            on_time_value(buf, len);
+        }
+    } else if (err->status != 0) {
+        ESP_LOGW(TAG, "sync failed at step %d: %d", s_sync_step, err->status);
+        s_sync_busy = false;
+        s_sync_pending = false;
+        write_pump();
+        return 0;
+    }
+    s_sync_step++;
+    sync_advance();
+    return 0;
+}
+
+static void sync_advance(void)
+{
+    if (s_conn == BLE_HS_CONN_HANDLE_NONE || !s_setup_done) {
+        s_sync_busy = false;
+        s_sync_pending = false;
+        return;
+    }
+    if (s_write_busy || s_request_active) {
+        s_sync_pending = true;
+        return;
+    }
+    for (;;) {
+        int rc = 0;
+        switch (s_sync_step) {
+        case 0:
+            if (!s_time) {
+                s_sync_step++;
+                continue;
+            }
+            rc = ble_gattc_read(s_conn, s_time, on_sync_op, NULL);
+            break;
+        case 1: {
+            static const uint8_t off[2] = {0x00, 0x00};
+            if (!s_notif_src_cccd) {
+                s_sync_step++;
+                continue;
+            }
+            rc = ble_gattc_write_flat(s_conn, s_notif_src_cccd, off, sizeof(off), on_sync_op, NULL);
+            break;
+        }
+        case 2: {
+            static const uint8_t on[2] = {0x01, 0x00};
+            rc = ble_gattc_write_flat(s_conn, s_notif_src_cccd, on, sizeof(on), on_sync_op, NULL);
+            break;
+        }
+        case 3: {
+            static const uint8_t reg[] = {ENTITY_PLAYER, PLAYER_PLAYBACK_INFO, PLAYER_VOLUME};
+            if (!s_entity) {
+                s_sync_step++;
+                continue;
+            }
+            rc = ble_gattc_write_flat(s_conn, s_entity, reg, sizeof(reg), on_sync_op, NULL);
+            break;
+        }
+        case 4: {
+            static const uint8_t reg[] = {ENTITY_TRACK, TRACK_ARTIST, TRACK_TITLE};
+            if (!s_entity) {
+                s_sync_step++;
+                continue;
+            }
+            rc = ble_gattc_write_flat(s_conn, s_entity, reg, sizeof(reg), on_sync_op, NULL);
+            break;
+        }
+        default:
+            s_sync_busy = false;
+            s_sync_pending = false;
+            ESP_LOGI(TAG, "sync finished");
+            write_pump();
+            return;
+        }
+        if (rc != 0) {
+            ESP_LOGW(TAG, "sync step %d not started: %d", s_sync_step, rc);
+            s_sync_pending = rc == BLE_HS_EBUSY || rc == BLE_HS_ENOMEM;
+            if (!s_sync_pending) {
+                s_sync_busy = false;
+            }
+        } else {
+            s_sync_pending = false;
+        }
+        return;
+    }
 }
 
 static int on_time_read(uint16_t conn, const struct ble_gatt_error *err,
@@ -909,6 +1023,15 @@ static void on_cmd_event(struct ble_npl_event *ev)
         if (!s_setup_done) {
             continue;
         }
+        if (cmd.kind == CMD_SYNC) {
+            if (!s_sync_busy) {
+                s_sync_busy = true;
+                s_sync_step = 0;
+                s_sync_pending = true;
+                sync_advance();
+            }
+            continue;
+        }
         if (cmd.kind == CMD_LINK_SPEED) {
             apply_link_params();
         } else if (cmd.kind == CMD_MEDIA) {
@@ -936,6 +1059,16 @@ void phone_media_command(phone_media_cmd_t cmd)
 {
     phone_cmd_t c = {.kind = CMD_MEDIA, .arg = (uint8_t)cmd};
     send_cmd(&c);
+}
+
+bool phone_sync(void)
+{
+    if (!s_enabled || !s_radio_up || !s_cmds || s_conn == BLE_HS_CONN_HANDLE_NONE || !s_setup_done) {
+        return false;
+    }
+    phone_cmd_t c = {.kind = CMD_SYNC};
+    send_cmd(&c);
+    return true;
 }
 
 void phone_set_interactive(bool interactive)

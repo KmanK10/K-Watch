@@ -3,6 +3,8 @@
 #include <stdio.h>
 
 #include "battery_life.h"
+#include "companion_api.h"
+#include "phone/phone.h"
 #include "settings.h"
 #include "ui/apps.h"
 #include "ui/glyph.h"
@@ -22,6 +24,7 @@
 #define PILL_H          48
 #define BOTTOM_PAD      16
 #define CONFIRM_MS      3000
+#define SYNC_NOTE_MS    2000
 #define BRIGHTNESS_MIN  10
 #define BRIGHTNESS_STEP 5
 
@@ -49,6 +52,8 @@ static lv_obj_t *s_slider;
 static lv_obj_t *s_header;
 static lv_obj_t *s_power_label;
 static lv_timer_t *s_power_timer;
+static lv_obj_t *s_sync_label;
+static lv_timer_t *s_sync_timer;
 static void (*s_on_power_off)(void);
 static int s_percent = -1;
 static bool s_charging;
@@ -100,7 +105,13 @@ static void refresh(void)
         bool on = toggle_value(s, id);
         lv_obj_set_style_bg_color(s_toggles[id], on ? lv_color_hex(ON_COLORS[id]) : COLOR_OFF, 0);
     }
-    lv_slider_set_value(s_slider, s->brightness, LV_ANIM_OFF);
+    uint8_t cap = settings_brightness_cap(s);
+    if (cap < BRIGHTNESS_MIN) {
+        cap = BRIGHTNESS_MIN;
+    }
+    uint8_t shown = s->brightness > cap ? cap : s->brightness;
+    lv_slider_set_range(s_slider, BRIGHTNESS_MIN, cap);
+    lv_slider_set_value(s_slider, shown, LV_ANIM_OFF);
     update_header();
 }
 
@@ -117,6 +128,41 @@ static void on_toggle(lv_event_t *e)
     }
     settings_update(&s);
     refresh();
+}
+
+static void end_sync_note(void)
+{
+    if (s_sync_timer) {
+        lv_timer_delete(s_sync_timer);
+        s_sync_timer = NULL;
+    }
+    if (s_sync_label) {
+        lv_label_set_text(s_sync_label, "Sync");
+    }
+}
+
+static void on_sync_timeout(lv_timer_t *t)
+{
+    (void)t;
+    s_sync_timer = NULL;
+    end_sync_note();
+}
+
+static void on_sync(lv_event_t *e)
+{
+    (void)e;
+    bool linked = phone_sync();
+    if (phone_companion_ready()) {
+        companion_api_request_weather("sync");
+        linked = true;
+    }
+    lv_label_set_text(s_sync_label, linked ? "Sent" : "Offline");
+    if (s_sync_timer) {
+        lv_timer_reset(s_sync_timer);
+        return;
+    }
+    s_sync_timer = lv_timer_create(on_sync_timeout, SYNC_NOTE_MS, NULL);
+    lv_timer_set_repeat_count(s_sync_timer, 1);
 }
 
 static void on_flashlight(lv_event_t *e)
@@ -136,13 +182,7 @@ static void on_brightness(lv_event_t *e)
 {
     int32_t value = lv_slider_get_value(s_slider);
     value = (value + BRIGHTNESS_STEP / 2) / BRIGHTNESS_STEP * BRIGHTNESS_STEP;
-    settings_t s = *settings_get();
-    s.brightness = (uint8_t)value;
-    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
-        settings_preview(&s);
-    } else {
-        settings_update(&s);
-    }
+    settings_apply_brightness((uint8_t)value, lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED);
 }
 
 static void end_power_confirm(void)
@@ -273,6 +313,8 @@ void quick_settings_create(lv_obj_t *parent)
     lv_obj_align(glyph_create(s_toggles[TOGGLE_TOUCH_LOCK], GLYPH_LOCK, 22, lv_color_white()), LV_ALIGN_LEFT_MID,
                  14, 0);
     add_tile(parent, 0, 2, LV_SYMBOL_CHARGE, "Light", lv_color_hex(0xFFC107), on_flashlight, NULL);
+    lv_obj_t *sync = add_tile(parent, 1, 2, LV_SYMBOL_REFRESH, "Sync", lv_color_white(), on_sync, NULL);
+    s_sync_label = lv_obj_get_child(sync, lv_obj_get_child_count(sync) - 1);
 
     add_brightness(parent);
 
@@ -296,6 +338,7 @@ void quick_settings_on_show(void)
     if (s_power_timer) {
         end_power_confirm();
     }
+    end_sync_note();
 }
 
 void quick_settings_on_power_off(void (*cb)(void))

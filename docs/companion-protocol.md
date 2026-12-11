@@ -152,7 +152,8 @@ Watch to app (event). Asks the app to send `weather.set`.
 ```
 
 `reason` is `"stale"` (weather older than 30 minutes; repeated every 30 minutes while it stays
-stale and the app is connected) or `"user"` (refresh tapped in the Weather app).
+stale and the app is connected), `"user"` (refresh tapped in the Weather app), or `"sync"`
+(Sync tapped in quick settings).
 
 ### settings.get / settings.set
 
@@ -250,9 +251,11 @@ Reply:
 ### battery.history
 
 Samples of battery level over time for development (percent, millivolts, charging/USB,
-and how long the screen was on since the previous sample). One sample about every
-5 minutes while a battery is present and the clock is valid, plus extra samples on
-charge/USB changes. Keeps about 48 hours.
+how long the screen was on since the previous sample, and which power modes were on).
+One sample about every 5 minutes while a battery is present and the clock is valid,
+plus extra samples when charging, USB, BLE, power saver, or sleep mode changes.
+Keeps about 48 hours. The mode flags are for estimating drain later; the apps do not
+show them. Samples saved before those flags existed read as all off.
 
 ```json
 {"t": "battery.history", "id": 8}
@@ -263,14 +266,18 @@ Reply:
 ```json
 {"t": "battery.history", "re": 8, "ok": true, "interval_s": 300,
  "samples": [
-   {"t": 1790000000, "p": 85, "mv": 4010, "chg": false, "usb": false, "screen_s": 42},
-   {"t": 1790000300, "p": 84, "mv": 3995, "chg": false, "usb": false, "screen_s": 0}
+   {"t": 1790000000, "p": 85, "mv": 4010, "chg": false, "usb": false, "ble": true, "saver": false, "sleep": false, "screen_s": 42},
+   {"t": 1790000300, "p": 84, "mv": 3995, "chg": false, "usb": false, "ble": false, "saver": true, "sleep": false, "screen_s": 0}
  ]}
 ```
 
 - `t`: Unix time of the sample (UTC).
 - `p`: percent, or -1 if unknown.
 - `screen_s`: seconds the display was on since the previous sample.
+- `ble`: the radio was on. Sleep and power save force this off without changing the
+  Bluetooth preference.
+- `saver`: power saver was on.
+- `sleep`: sleep mode was on. This is the mode, not the display turning off.
 
 ### status
 

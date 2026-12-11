@@ -319,10 +319,17 @@ void notify_list_on_show(void)
 void notify_add(const phone_notification_t *n)
 {
     int existing = find(n->uid);
-    int shift_count = existing >= 0 ? existing : (s_count < LIST_MAX ? s_count : LIST_MAX - 1);
-    memmove(&s_items[1], &s_items[0], shift_count * sizeof(s_items[0]));
+    if (existing >= 0) {
+        memmove(&s_items[existing], &s_items[existing + 1],
+                (s_count - existing - 1) * sizeof(s_items[0]));
+        s_count--;
+    }
+    int keep = s_count < LIST_MAX ? s_count : LIST_MAX - 1;
+    if (keep > 0) {
+        memmove(&s_items[1], &s_items[0], keep * sizeof(s_items[0]));
+    }
     s_items[0] = *n;
-    if (existing < 0 && s_count < LIST_MAX) {
+    if (s_count < LIST_MAX) {
         s_count++;
     }
     rebuild_list();

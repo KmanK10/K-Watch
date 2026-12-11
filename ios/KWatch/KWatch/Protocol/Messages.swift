@@ -290,6 +290,10 @@ struct BatterySample: Equatable, Identifiable {
     var charging: Bool
     var usb: Bool
     var screenOnSeconds: Int
+    /// Radio, power saver, and sleep mode at this sample. Kept for drain estimates; not shown.
+    var ble: Bool = false
+    var powerSave: Bool = false
+    var sleepMode: Bool = false
 
     // Time alone can collide when a few samples land in the same second.
     var id: String { "\(time)-\(voltageMillivolts)-\(percent)-\(screenOnSeconds)-\(charging)-\(usb)" }
