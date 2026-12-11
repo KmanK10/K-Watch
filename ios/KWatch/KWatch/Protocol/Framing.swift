@@ -8,7 +8,8 @@ import Foundation
 struct ChunkFramer {
     static let start: UInt8 = 0x01
     static let end: UInt8 = 0x02
-    static let maxMessageBytes = 8 * 1024
+    // Matches firmware companion MAX_MESSAGE; battery.history can be ~45KB.
+    static let maxMessageBytes = 48 * 1024
 
     private var buffer = Data()
     private var started = false

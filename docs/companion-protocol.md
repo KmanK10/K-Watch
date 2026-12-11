@@ -50,7 +50,9 @@ byte 1...  the next piece of the message
 ```
 
 A message that fits in one chunk has flags `0x03`. The receiver appends chunk data from a START
-to an END; a new START throws away an unfinished message. Messages are at most 8 KB.
+to an END; a new START throws away an unfinished message. Messages are at most 48 KB
+(enough for a full battery history). The watch paces TX notifications with NOTIFY_TX so a
+large reply does not flood the link.
 
 Chunk size: at most the ATT MTU minus 3, including the flags byte. On iOS,
 `peripheral.maximumWriteValueLength(for: .withResponse)` gives the room for one write; use that

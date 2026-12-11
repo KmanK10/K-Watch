@@ -80,7 +80,8 @@ final class WatchConnection: NSObject, ObservableObject {
                 return
             }
             Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                // Large replies (battery.history) need time to notify chunk-by-chunk.
+                try? await Task.sleep(nanoseconds: 45_000_000_000)
                 self?.expire(id)
             }
         }
