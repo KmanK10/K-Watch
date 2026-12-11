@@ -254,7 +254,7 @@ struct WatchSettings: Equatable {
     var sleepStart: Int?
     var sleepEnd: Int?
 
-    static let timeouts = [5, 10, 15, 30]
+    static let timeouts = [10, 15, 30]
     static let brightnessRange = 10 ... 100
     static let goalRange = 1000 ... 50000
 }

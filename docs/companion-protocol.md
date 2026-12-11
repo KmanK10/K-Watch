@@ -165,7 +165,7 @@ Both reply with every setting:
 
 ```json
 {"t": "settings.get", "re": 3, "ok": true, "settings": {
-  "brightness": 60, "screen_timeout": 5, "raise_to_wake": true, "tap_to_wake": true,
+  "brightness": 60, "screen_timeout": 10, "raise_to_wake": true, "tap_to_wake": true,
   "notify_vibrate": true, "touch_feedback": true, "clock_24h": false, "dnd": false,
   "bluetooth": true, "step_goal": 8000, "temp_unit": "F", "wind_unit": "mph",
   "sleep_mode": false, "sleep_color": "red", "sleep_schedule": false, "sleep_start": 1320, "sleep_end": 420
@@ -175,7 +175,7 @@ Both reply with every setting:
 | Setting | Values |
 |---|---|
 | `brightness` | 10-100 (percent) |
-| `screen_timeout` | seconds: 5, 10, 15 or 30 |
+| `screen_timeout` | seconds: 10, 15 or 30 |
 | `raise_to_wake`, `tap_to_wake` | wake the screen by raising the wrist / tapping it |
 | `notify_vibrate` | buzz for notifications |
 | `touch_feedback` | clicks for taps, scroll wheels and dragging |
