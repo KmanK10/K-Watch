@@ -26,6 +26,7 @@ final class AppModel: ObservableObject {
     @Published var health: HealthSnapshot?
     @Published var diagnostics: Diagnostics?
     @Published var batteryHistory: BatteryHistory?
+    @Published var batteryHistoryLoading = false
     @Published var temperature: TemperatureUnit
     @Published var wind: WindUnit
     @Published var locationAccess: LocationAccess = .notDetermined
@@ -185,6 +186,8 @@ final class AppModel: ObservableObject {
     }
 
     func refreshBatteryHistory() async {
+        batteryHistoryLoading = true
+        defer { batteryHistoryLoading = false }
         do {
             let id = connection.makeID()
             let reply = try await connection.request(
