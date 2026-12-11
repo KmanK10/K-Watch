@@ -131,7 +131,7 @@ typedef struct {
     char name[32];
 } app_name_t;
 
-typedef enum { CMD_MEDIA, CMD_NOTIF_ACTION, CMD_LINK_SPEED, CMD_FORGET, CMD_ENABLE } cmd_kind_t;
+typedef enum { CMD_MEDIA, CMD_NOTIF_ACTION, CMD_LINK_SPEED, CMD_FORGET } cmd_kind_t;
 
 typedef struct {
     cmd_kind_t kind;
@@ -148,6 +148,7 @@ static bool s_setup_done;
 static bool s_backlog_done;
 static volatile bool s_enabled = true;
 static volatile bool s_interactive;
+static bool s_radio_up;
 static bool s_params_pending;
 static int s_params_requested;
 static int s_params_applied = -1;   // 1 fast, 0 slow, -1 unknown
@@ -178,6 +179,8 @@ static phone_media_t s_media;
 
 static void run_step(setup_step_t step);
 static void advertise(bool fast);
+static esp_err_t radio_on(void);
+static void radio_off(void);
 
 static void post(const phone_event_t *evt)
 {
@@ -203,6 +206,8 @@ static void reset_service(service_t *s, setup_step_t after_svc, setup_step_t aft
 
 static void reset_link_state(void)
 {
+    // Do not clear s_conn here: CONNECT assigns the handle, then calls this to
+    // wipe the previous session's GATT state before setup starts again.
     reset_service(&s_ancs, STEP_ANCS_CHRS, STEP_ANCS_DSCS, STEP_SUB_DATA_SRC);
     reset_service(&s_cts, STEP_CTS_CHRS, STEP_CTS_DSCS, STEP_SUB_TIME);
     reset_service(&s_ams, STEP_AMS_CHRS, STEP_AMS_DSCS, STEP_SUB_REMOTE_CMD);
@@ -727,7 +732,8 @@ static void discover_dscs(service_t *s)
 }
 
 // Fast while the screen is on so buttons feel instant, slow otherwise to save power.
-// Both stay within Apple's accessory guidelines: max >= min + 15ms, max * (latency + 1) <= 2s.
+// Apple: min multiple of 15ms, max >= min+15, max*(latency+1) <= 2s, timeout in 2-6s and
+// greater than 3*that product. Slow aims near the 2s ceiling so the radio sleeps longer.
 static void apply_link_params(void)
 {
     static const struct ble_gap_upd_params fast = {
@@ -737,9 +743,9 @@ static void apply_link_params(void)
         .supervision_timeout = BLE_GAP_SUPERVISION_TIMEOUT_MS(4000),
     };
     static const struct ble_gap_upd_params slow = {
-        .itvl_min = BLE_GAP_CONN_ITVL_MS(150),
-        .itvl_max = BLE_GAP_CONN_ITVL_MS(180),
-        .latency = 4,
+        .itvl_min = BLE_GAP_CONN_ITVL_MS(480),
+        .itvl_max = BLE_GAP_CONN_ITVL_MS(495),
+        .latency = 3,   // 495ms * 4 = 1.98s between forced wakes
         .supervision_timeout = BLE_GAP_SUPERVISION_TIMEOUT_MS(6000),
     };
     // Overlapping update requests can go unanswered and drop the link, so only one at a time.
@@ -846,19 +852,6 @@ static void on_cmd_event(struct ble_npl_event *ev)
             }
             continue;
         }
-        if (cmd.kind == CMD_ENABLE) {
-            if (!s_enabled) {
-                ESP_LOGI(TAG, "Bluetooth off");
-                ble_gap_adv_stop();
-                if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
-                    ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
-                }
-            } else if (s_conn == BLE_HS_CONN_HANDLE_NONE) {
-                ESP_LOGI(TAG, "Bluetooth on");
-                advertise(true);
-            }
-            continue;
-        }
         if (!s_setup_done) {
             continue;
         }
@@ -879,7 +872,7 @@ static void on_cmd_event(struct ble_npl_event *ev)
 
 static void send_cmd(const phone_cmd_t *cmd)
 {
-    if (!s_cmds || xQueueSend(s_cmds, cmd, 0) != pdTRUE) {
+    if (!s_radio_up || !s_cmds || xQueueSend(s_cmds, cmd, 0) != pdTRUE) {
         return;
     }
     ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_cmd_event);
@@ -920,8 +913,17 @@ void phone_set_enabled(bool enabled)
         return;
     }
     s_enabled = enabled;
-    phone_cmd_t c = {.kind = CMD_ENABLE};
-    send_cmd(&c);
+    // Before phone_init there is no radio yet; phone_init honours s_enabled.
+    if (!s_cmds) {
+        return;
+    }
+    if (enabled) {
+        if (radio_on() != ESP_OK) {
+            s_enabled = false;
+        }
+    } else {
+        radio_off();
+    }
 }
 
 // ---- GAP ----
@@ -1033,7 +1035,8 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     }
 }
 
-// Fast advertising for 30s so pairing and reconnecting are quick, then about once a second.
+// Fast advertising for 30s so pairing and reconnecting are quick, then ~1.2s (Apple's
+// recommended upper end for background advertising).
 static void advertise(bool fast)
 {
     if (!s_enabled) {
@@ -1061,8 +1064,8 @@ static void advertise(bool fast)
     struct ble_gap_adv_params params = {
         .conn_mode = BLE_GAP_CONN_MODE_UND,
         .disc_mode = BLE_GAP_DISC_MODE_GEN,
-        .itvl_min = fast ? BLE_GAP_ADV_ITVL_MS(20) : BLE_GAP_ADV_ITVL_MS(1000),
-        .itvl_max = fast ? BLE_GAP_ADV_ITVL_MS(30) : BLE_GAP_ADV_ITVL_MS(1022),
+        .itvl_min = fast ? BLE_GAP_ADV_ITVL_MS(20) : BLE_GAP_ADV_ITVL_MS(1200),
+        .itvl_max = fast ? BLE_GAP_ADV_ITVL_MS(30) : BLE_GAP_ADV_ITVL_MS(1280),
     };
     int rc = ble_gap_adv_start(s_own_addr_type, NULL, fast ? ADV_FAST_MS : BLE_HS_FOREVER,
                                &params, gap_event, NULL);
@@ -1112,10 +1115,35 @@ static void host_task(void *param)
     nimble_port_freertos_deinit();
 }
 
-esp_err_t phone_init(QueueHandle_t events)
+static void radio_off(void)
 {
-    s_events = events;
-    s_cmds = xQueueCreate(CMD_QUEUE_LEN, sizeof(phone_cmd_t));
+    if (!s_radio_up) {
+        return;
+    }
+    ESP_LOGI(TAG, "Bluetooth off");
+    // Stops advertising and drops links, then ends the host task. Must not run on that task.
+    int rc = nimble_port_stop();
+    if (rc != 0) {
+        ESP_LOGW(TAG, "nimble_port_stop failed: %d", rc);
+    }
+    esp_err_t err = nimble_port_deinit();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "nimble_port_deinit: %s", esp_err_to_name(err));
+    }
+    reset_link_state();
+    s_conn = BLE_HS_CONN_HANDLE_NONE;
+    s_radio_up = false;
+
+    phone_event_t evt = {.type = PHONE_EVT_DISCONNECTED};
+    xQueueSend(s_events, &evt, 0);
+}
+
+static esp_err_t radio_on(void)
+{
+    if (s_radio_up) {
+        return ESP_OK;
+    }
+    ESP_LOGI(TAG, "Bluetooth on");
 
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {
@@ -1142,5 +1170,17 @@ esp_err_t phone_init(QueueHandle_t events)
     ble_store_config_init();
 
     nimble_port_freertos_init(host_task);
+    s_radio_up = true;
     return ESP_OK;
+}
+
+esp_err_t phone_init(QueueHandle_t events)
+{
+    s_events = events;
+    s_cmds = xQueueCreate(CMD_QUEUE_LEN, sizeof(phone_cmd_t));
+    if (!s_enabled) {
+        ESP_LOGI(TAG, "Bluetooth starts off");
+        return ESP_OK;
+    }
+    return radio_on();
 }

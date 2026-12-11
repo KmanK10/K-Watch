@@ -211,7 +211,7 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(snapshot.average(finishedDays: 30), 7650)
 
         let diag = try MessageCodec.decode(Data("""
-        {"t":"diag.get","re":6,"ok":true,"firmware":"v0.4-12-gabcdef","uptime":86400,"time":1790000000,"restart_reason":"power-on","heap_free":180000,"heap_min":150000,"psram_free":8000000,"battery":{"percent":85,"voltage":4010,"charging":false,"usb":false},"notifications":4}
+        {"t":"diag.get","re":6,"ok":true,"firmware":"v0.4-12-gabcdef","uptime":86400,"time":1790000000,"restart_reason":"power-on","heap_free":180000,"heap_min":150000,"psram_free":8000000,"battery":{"percent":85,"voltage":4010,"charging":false,"usb":false},"notifications":4,"battery_samples":12}
         """.utf8))
         guard case .diagnostics(let report, 6) = diag else { return XCTFail("\(diag)") }
         XCTAssertEqual(report.uptime, 86400)
@@ -219,6 +219,16 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(report.battery.voltageMillivolts, 4010)
         XCTAssertFalse(report.battery.charging)
         XCTAssertEqual(report.notifications, 4)
+        XCTAssertEqual(report.batterySamples, 12)
+
+        let history = try MessageCodec.decode(Data("""
+        {"t":"battery.history","re":8,"ok":true,"interval_s":300,"samples":[{"t":1790000000,"p":85,"mv":4010,"chg":false,"usb":false,"screen_s":42},{"t":1790000300,"p":84,"mv":3995,"chg":true,"usb":true,"screen_s":0}]}
+        """.utf8))
+        guard case .batteryHistory(let bat, 8) = history else { return XCTFail("\(history)") }
+        XCTAssertEqual(bat.intervalSeconds, 300)
+        XCTAssertEqual(bat.samples.count, 2)
+        XCTAssertEqual(bat.samples[0].voltageMillivolts, 4010)
+        XCTAssertTrue(bat.samples[1].charging)
 
         let request = try MessageCodec.decode(Data("""
         {"t":"weather.request","reason":"stale"}

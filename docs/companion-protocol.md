@@ -233,7 +233,7 @@ Reply:
  "restart_reason": "power-on",
  "heap_free": 180000, "heap_min": 150000, "psram_free": 8000000,
  "battery": {"percent": 85, "voltage": 4010, "charging": false, "usb": false},
- "notifications": 4}
+ "notifications": 4, "battery_samples": 120}
 ```
 
 - `restart_reason`: `"power-on"`, `"software"` (flashed, or factory reset), `"crash"`,
@@ -241,6 +241,32 @@ Reply:
 - `heap_min`: the lowest free memory since the restart.
 - `notifications`: how many are in the watch's list.
 - `battery.percent` is -1 when the watch can't tell (no battery connected).
+- `battery_samples`: how many points are stored in the battery history ring.
+
+### battery.history
+
+Samples of battery level over time for development (percent, millivolts, charging/USB,
+and how long the screen was on since the previous sample). One sample about every
+5 minutes while a battery is present and the clock is valid, plus extra samples on
+charge/USB changes. Keeps about 48 hours.
+
+```json
+{"t": "battery.history", "id": 8}
+```
+
+Reply:
+
+```json
+{"t": "battery.history", "re": 8, "ok": true, "interval_s": 300,
+ "samples": [
+   {"t": 1790000000, "p": 85, "mv": 4010, "chg": false, "usb": false, "screen_s": 42},
+   {"t": 1790000300, "p": 84, "mv": 3995, "chg": false, "usb": false, "screen_s": 0}
+ ]}
+```
+
+- `t`: Unix time of the sample (UTC).
+- `p`: percent, or -1 if unknown.
+- `screen_s`: seconds the display was on since the previous sample.
 
 ### find
 
@@ -256,7 +282,5 @@ Reply: `{"t": "find", "re": 7, "ok": true}`
 
 Not implemented yet; listed so names don't clash.
 
-- `battery.history`: battery level and screen-on time over the last days, for battery usage
-  reports (once the watch has a real battery).
 - `alarms.get` / `alarms.set`: edit alarms from the phone.
 - `log.get`: recent firmware log lines, for bug reports.

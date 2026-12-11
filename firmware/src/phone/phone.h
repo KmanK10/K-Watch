@@ -95,8 +95,8 @@ void phone_notification_action(uint32_t uid, bool positive);
 // The phone also has to forget the watch in its Bluetooth settings.
 void phone_forget(void);
 
-// Off disconnects and stops advertising, so the phone can't reconnect until it's back on.
-// Can be called before phone_init.
+// Off disconnects, stops advertising and powers the radio down. On brings it back.
+// Can be called before phone_init (remembers the choice until then).
 void phone_set_enabled(bool enabled);
 
 // A fast connection while the user is interacting, a slow one otherwise.

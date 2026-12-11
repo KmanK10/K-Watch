@@ -1,0 +1,194 @@
+#include "battery_log.h"
+
+#include <string.h>
+#include <time.h>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "nvs.h"
+#include "pmu.h"
+
+#define NVS_NS           "batlog"
+#define NVS_KEY          "ring"
+#define LOG_VERSION      1
+#define FIRST_VALID_YEAR 2024
+
+static const char *TAG = "batlog";
+
+typedef struct {
+    uint8_t version;
+    uint16_t count;
+    uint16_t next;       // index of the next write (oldest when full)
+    battery_sample_t samples[BATTERY_LOG_CAPACITY];
+} battery_ring_t;
+
+static battery_ring_t s_ring;
+static int64_t s_last_sample_us;
+static int64_t s_screen_on_since_us;   // 0 while the screen is off
+static uint32_t s_screen_on_accum_s;   // uncredited screen-on seconds since last sample
+static bool s_have_sample;
+
+static bool clock_ok(void)
+{
+    time_t now = time(NULL);
+    struct tm t;
+    localtime_r(&now, &t);
+    return t.tm_year + 1900 >= FIRST_VALID_YEAR;
+}
+
+static void save_ring(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_blob(h, NVS_KEY, &s_ring, sizeof(s_ring));
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+static void load_ring(void)
+{
+    memset(&s_ring, 0, sizeof(s_ring));
+    s_ring.version = LOG_VERSION;
+
+    nvs_handle_t h;
+    battery_ring_t saved;
+    size_t len = sizeof(saved);
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    if (nvs_get_blob(h, NVS_KEY, &saved, &len) == ESP_OK && len == sizeof(saved) &&
+        saved.version == LOG_VERSION && saved.count <= BATTERY_LOG_CAPACITY &&
+        saved.next < BATTERY_LOG_CAPACITY) {
+        s_ring = saved;
+    }
+    nvs_close(h);
+}
+
+static uint32_t take_screen_on_s(void)
+{
+    if (s_screen_on_since_us != 0) {
+        int64_t now = esp_timer_get_time();
+        s_screen_on_accum_s += (uint32_t)((now - s_screen_on_since_us) / 1000000);
+        s_screen_on_since_us = now;
+    }
+    uint32_t s = s_screen_on_accum_s;
+    s_screen_on_accum_s = 0;
+    if (s > 0xFFFF) {
+        s = 0xFFFF;
+    }
+    return s;
+}
+
+static void record(const pmu_status_t *p, bool force_reason)
+{
+    if (!p->battery_present || !clock_ok()) {
+        return;
+    }
+
+    battery_sample_t sample = {
+        .time = (uint32_t)time(NULL),
+        .mv = p->battery_mv,
+        .percent = (int8_t)(p->battery_percent > 127 ? 127 : p->battery_percent),
+        .flags = (p->charging ? BATTERY_FLAG_CHARGING : 0) | (p->usb_connected ? BATTERY_FLAG_USB : 0),
+        .screen_on_s = (uint16_t)take_screen_on_s(),
+    };
+
+    if (s_ring.count < BATTERY_LOG_CAPACITY) {
+        s_ring.samples[s_ring.count++] = sample;
+        s_ring.next = s_ring.count % BATTERY_LOG_CAPACITY;
+    } else {
+        s_ring.samples[s_ring.next] = sample;
+        s_ring.next = (s_ring.next + 1) % BATTERY_LOG_CAPACITY;
+    }
+    s_last_sample_us = esp_timer_get_time();
+    s_have_sample = true;
+    save_ring();
+
+    ESP_LOGI(TAG, "%s %ld mV %d%% chg=%d usb=%d screen=%us (%u samples)",
+             force_reason ? "event" : "sample", (long)sample.mv, (int)sample.percent,
+             (sample.flags & BATTERY_FLAG_CHARGING) != 0, (sample.flags & BATTERY_FLAG_USB) != 0,
+             (unsigned)sample.screen_on_s, (unsigned)s_ring.count);
+}
+
+void battery_log_init(void)
+{
+    load_ring();
+    s_last_sample_us = esp_timer_get_time();
+    ESP_LOGI(TAG, "%u samples in history", (unsigned)s_ring.count);
+}
+
+void battery_log_set_screen_on(bool on)
+{
+    int64_t now = esp_timer_get_time();
+    if (on) {
+        if (s_screen_on_since_us == 0) {
+            s_screen_on_since_us = now;
+        }
+    } else if (s_screen_on_since_us != 0) {
+        s_screen_on_accum_s += (uint32_t)((now - s_screen_on_since_us) / 1000000);
+        s_screen_on_since_us = 0;
+    }
+}
+
+void battery_log_poll(bool force)
+{
+    pmu_status_t p;
+    pmu_get_status(&p);
+    if (!p.battery_present) {
+        return;
+    }
+
+    int64_t now = esp_timer_get_time();
+    bool due = !s_have_sample ||
+               (now - s_last_sample_us) >= (int64_t)BATTERY_LOG_INTERVAL_S * 1000000;
+    if (!force && !due) {
+        return;
+    }
+    record(&p, force);
+}
+
+size_t battery_log_count(void)
+{
+    return s_ring.count;
+}
+
+size_t battery_log_copy(battery_sample_t *out, size_t max)
+{
+    size_t n = s_ring.count < max ? s_ring.count : max;
+    if (n == 0) {
+        return 0;
+    }
+    size_t start = s_ring.count < BATTERY_LOG_CAPACITY
+                       ? 0
+                       : s_ring.next;   // next is oldest when full
+    for (size_t i = 0; i < n; i++) {
+        out[i] = s_ring.samples[(start + i) % BATTERY_LOG_CAPACITY];
+    }
+    return n;
+}
+
+cJSON *battery_log_json(void)
+{
+    cJSON *arr = cJSON_CreateArray();
+    if (!arr) {
+        return NULL;
+    }
+    size_t start = s_ring.count < BATTERY_LOG_CAPACITY ? 0 : s_ring.next;
+    for (size_t i = 0; i < s_ring.count; i++) {
+        const battery_sample_t *s = &s_ring.samples[(start + i) % BATTERY_LOG_CAPACITY];
+        cJSON *o = cJSON_CreateObject();
+        if (!o) {
+            continue;
+        }
+        cJSON_AddNumberToObject(o, "t", (double)s->time);
+        cJSON_AddNumberToObject(o, "p", s->percent);
+        cJSON_AddNumberToObject(o, "mv", s->mv);
+        cJSON_AddBoolToObject(o, "chg", (s->flags & BATTERY_FLAG_CHARGING) != 0);
+        cJSON_AddBoolToObject(o, "usb", (s->flags & BATTERY_FLAG_USB) != 0);
+        cJSON_AddNumberToObject(o, "screen_s", s->screen_on_s);
+        cJSON_AddItemToArray(arr, o);
+    }
+    return arr;
+}

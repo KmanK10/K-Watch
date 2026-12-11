@@ -18,17 +18,11 @@ enum CompanionProtocol {
 /// Names reserved in the protocol. The watch does not implement these yet.
 /// To add one: give it a Codable payload, a case in `IncomingMessage`, and a sender next to the others.
 enum PlannedMessage {
-    static let batteryHistory = "battery.history"
     static let alarmsGet = "alarms.get"
     static let alarmsSet = "alarms.set"
     static let logGet = "log.get"
 
-    static let all: Set<String> = [batteryHistory, alarmsGet, alarmsSet, logGet]
-
-    struct BatteryHistoryRequest: Encodable {
-        var t = PlannedMessage.batteryHistory
-        var id: Int
-    }
+    static let all: Set<String> = [alarmsGet, alarmsSet, logGet]
 
     struct AlarmsGetRequest: Encodable {
         var t = PlannedMessage.alarmsGet
@@ -45,6 +39,11 @@ enum PlannedMessage {
         var t = PlannedMessage.logGet
         var id: Int
     }
+}
+
+struct BatteryHistoryRequest: Encodable {
+    var t = "battery.history"
+    var id: Int
 }
 
 struct SimpleRequest: Encodable {
@@ -284,6 +283,22 @@ struct BatteryStatus: Equatable {
     var usb: Bool
 }
 
+struct BatterySample: Equatable, Identifiable {
+    var time: Int
+    var percent: Int
+    var voltageMillivolts: Int
+    var charging: Bool
+    var usb: Bool
+    var screenOnSeconds: Int
+
+    var id: Int { time }
+}
+
+struct BatteryHistory: Equatable {
+    var intervalSeconds: Int
+    var samples: [BatterySample]
+}
+
 struct Diagnostics: Equatable {
     var firmware: String
     var uptime: Int
@@ -294,6 +309,7 @@ struct Diagnostics: Equatable {
     var psramFree: Int
     var battery: BatteryStatus
     var notifications: Int
+    var batterySamples: Int
 }
 
 enum IncomingMessage {
@@ -303,6 +319,7 @@ enum IncomingMessage {
     case settings(WatchSettings, replyID: Int?)
     case health(HealthSnapshot, replyID: Int)
     case diagnostics(Diagnostics, replyID: Int)
+    case batteryHistory(BatteryHistory, replyID: Int)
     case findAck(replyID: Int)
     case failed(type: String, replyID: Int?, message: String)
     case planned(type: String, replyID: Int?)
@@ -316,6 +333,7 @@ enum IncomingMessage {
         case .settings(_, let id): return id
         case .health(_, let id): return id
         case .diagnostics(_, let id): return id
+        case .batteryHistory(_, let id): return id
         case .findAck(let id): return id
         case .failed(_, let id, _): return id
         case .planned(_, let id): return id

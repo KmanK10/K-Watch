@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "alarms.h"
+#include "battery_log.h"
 #include "board.h"
 #include "cJSON.h"
 #include "esp_app_desc.h"
@@ -395,7 +396,16 @@ static void handle_diag(int id)
     cJSON_AddBoolToObject(battery, "usb", p.usb_connected);
 
     cJSON_AddNumberToObject(msg, "notifications", notify_count());
+    cJSON_AddNumberToObject(msg, "battery_samples", (double)battery_log_count());
     reply(msg, "diag.get", id);
+}
+
+static void handle_battery_history(int id)
+{
+    cJSON *msg = cJSON_CreateObject();
+    cJSON_AddNumberToObject(msg, "interval_s", BATTERY_LOG_INTERVAL_S);
+    cJSON_AddItemToObject(msg, "samples", battery_log_json());
+    reply(msg, "battery.history", id);
 }
 
 void companion_api_handle(const char *json)
@@ -428,6 +438,8 @@ void companion_api_handle(const char *json)
         handle_health(id);
     } else if (strcmp(type, "diag.get") == 0) {
         handle_diag(id);
+    } else if (strcmp(type, "battery.history") == 0) {
+        handle_battery_history(id);
     } else if (strcmp(type, "find") == 0) {
         if (s_on_find) {
             s_on_find();

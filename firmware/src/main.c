@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include "alarms.h"
+#include "battery_log.h"
 #include "board.h"
 #include "companion_api.h"
 #include "display.h"
@@ -147,6 +148,7 @@ static void screen_on_for(uint32_t timeout_ms)
     s_screen_on = true;
     s_dimmed = false;
     s_screen_on_since_us = esp_timer_get_time();
+    battery_log_set_screen_on(true);
     ESP_LOGI(TAG, "screen on");
 }
 
@@ -177,6 +179,7 @@ static void screen_off(void)
     phone_set_interactive(false);
     steps_save(false);
     s_screen_on = false;
+    battery_log_set_screen_on(false);
     ESP_LOGI(TAG, "screen off after %lld ms", (esp_timer_get_time() - s_screen_on_since_us) / 1000);
 }
 
@@ -197,6 +200,10 @@ static void handle_pmu(void)
             screen_off();
         }
         update_touch_lock();
+    }
+    if (evt & (PMU_EVT_USB_IN | PMU_EVT_USB_OUT | PMU_EVT_CHARGE_START | PMU_EVT_CHARGE_DONE |
+               PMU_EVT_BATTERY_IN | PMU_EVT_BATTERY_OUT)) {
+        battery_log_poll(true);
     }
     if (evt & (PMU_EVT_USB_IN | PMU_EVT_CHARGE_START)) {
         screen_on();
@@ -305,6 +312,8 @@ static void handle_phone_event(const phone_event_t *evt)
         ESP_LOGI(TAG, "time from phone: %s", buf);
         board_set_time(&evt->time);
         alarms_time_changed();
+        // History needs a valid clock; take a point as soon as the phone sets one.
+        battery_log_poll(true);
         break;
     }
     }
@@ -493,6 +502,7 @@ void app_main(void)
     xQueueAddToSet(s_phone_events, s_event_set);
 
     ESP_ERROR_CHECK(board_init(s_board_events));
+    battery_log_init();
     steps_init();
     // Already past it from before a restart; no second celebration.
     s_goal_reached = steps_today() >= steps_goal();
@@ -547,10 +557,15 @@ void app_main(void)
         if (!s_goal_reached && GOAL_CHECK_TICKS < wait) {
             wait = GOAL_CHECK_TICKS;
         }
+        TickType_t until_bat = pdMS_TO_TICKS(BATTERY_LOG_INTERVAL_S * 1000);
+        if (until_bat < wait) {
+            wait = until_bat;
+        }
         QueueSetMemberHandle_t ready = xQueueSelectFromSet(s_event_set, wait);
         sleep_schedule_check();
         steps_check_day();
         check_step_goal();
+        battery_log_poll(false);
         if (countdown_check_done()) {
             ESP_LOGI(TAG, "timer done");
             s_alarm_ringing = false;

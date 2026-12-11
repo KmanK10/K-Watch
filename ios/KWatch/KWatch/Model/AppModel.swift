@@ -25,6 +25,7 @@ final class AppModel: ObservableObject {
     @Published var settings: WatchSettings?
     @Published var health: HealthSnapshot?
     @Published var diagnostics: Diagnostics?
+    @Published var batteryHistory: BatteryHistory?
     @Published var temperature: TemperatureUnit
     @Published var wind: WindUnit
     @Published var locationAccess: LocationAccess = .notDetermined
@@ -177,6 +178,24 @@ final class AppModel: ObservableObject {
             if case .diagnostics(let diagnostics, _) = message {
                 self.diagnostics = diagnostics
             }
+        }
+        await refreshBatteryHistory()
+    }
+
+    func refreshBatteryHistory() async {
+        do {
+            let id = connection.makeID()
+            let reply = try await connection.request(
+                try MessageCodec.encode(BatteryHistoryRequest(id: id)),
+                id: id
+            )
+            if case .batteryHistory(let history, _) = reply {
+                batteryHistory = history
+            } else if case .failed(_, _, let message) = reply {
+                appendLog(.error, message)
+            }
+        } catch {
+            appendLog(.error, error.localizedDescription)
         }
     }
 

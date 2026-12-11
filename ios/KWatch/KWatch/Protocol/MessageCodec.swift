@@ -53,6 +53,11 @@ enum MessageCodec {
                 return .failed(type: type, replyID: replyID, message: "The watch sent a diagnostic report the app could not read.")
             }
             return .diagnostics(diagnostics, replyID: replyID)
+        case "battery.history":
+            guard let replyID, let history = batteryHistory(object) else {
+                return .failed(type: type, replyID: replyID, message: "The watch sent battery history the app could not read.")
+            }
+            return .batteryHistory(history, replyID: replyID)
         case "find":
             guard let replyID else { return .unrecognized(type: type, replyID: nil) }
             return .findAck(replyID: replyID)
@@ -141,8 +146,39 @@ enum MessageCodec {
             heapMin: heapMin,
             psramFree: psram,
             battery: BatteryStatus(percent: percent, voltageMillivolts: voltage, charging: charging, usb: usb),
-            notifications: notifications
+            notifications: notifications,
+            batterySamples: intValue(object["battery_samples"]) ?? 0
         )
+    }
+
+    private static func batteryHistory(_ object: [String: Any]) -> BatteryHistory? {
+        guard
+            let interval = intValue(object["interval_s"]),
+            let rawSamples = object["samples"] as? [[String: Any]]
+        else { return nil }
+        var samples: [BatterySample] = []
+        samples.reserveCapacity(rawSamples.count)
+        for raw in rawSamples {
+            guard
+                let time = intValue(raw["t"]),
+                let percent = intValue(raw["p"]),
+                let mv = intValue(raw["mv"]),
+                let charging = boolValue(raw["chg"]),
+                let usb = boolValue(raw["usb"]),
+                let screen = intValue(raw["screen_s"])
+            else { return nil }
+            samples.append(
+                BatterySample(
+                    time: time,
+                    percent: percent,
+                    voltageMillivolts: mv,
+                    charging: charging,
+                    usb: usb,
+                    screenOnSeconds: screen
+                )
+            )
+        }
+        return BatteryHistory(intervalSeconds: interval, samples: samples)
     }
 
     /// cJSON sometimes prints whole numbers as integers and sometimes as `1.0`.

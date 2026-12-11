@@ -45,6 +45,14 @@ void ui_on_swipe(lv_obj_t *screen, lv_event_code_t gesture, void (*fn)(void))
     lv_obj_add_event_cb(screen, on_swipe, gesture, (void *)fn);
 }
 
+void ui_on_tap(lv_obj_t *obj, lv_event_cb_t cb, void *user_data)
+{
+    lv_obj_set_gesture_bubble(obj, true);
+    lv_obj_set_scroll_chain_hor(obj, true);
+    lv_obj_set_scroll_chain_ver(obj, true);
+    lv_obj_add_event_cb(obj, cb, LV_EVENT_SHORT_CLICKED, user_data);
+}
+
 // Fast flicks pass rows quicker than the motor can click; it just skips some.
 #define TICK_MIN_US 35000
 

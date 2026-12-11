@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 struct DiagnosticsView: View {
@@ -51,6 +52,10 @@ struct DiagnosticsView: View {
                 row("Voltage", Format.voltage(diagnostics.battery.voltageMillivolts))
                 row("Charging", diagnostics.battery.charging ? "Yes" : "No")
                 row("USB", diagnostics.battery.usb ? "Yes" : "No")
+                row("History points", "\(diagnostics.batterySamples)")
+            }
+            if let history = model.batteryHistory {
+                batteryHistorySection(history)
             }
             Section {
                 row("Notifications", "\(diagnostics.notifications)")
@@ -59,6 +64,42 @@ struct DiagnosticsView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .aboveTabBar()
+    }
+
+    @ViewBuilder
+    private func batteryHistorySection(_ history: BatteryHistory) -> some View {
+        Section("Battery history") {
+            if history.samples.isEmpty {
+                Text("No samples yet. The watch logs about every \(history.intervalSeconds / 60) minutes once a battery is present.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Chart(history.samples) { sample in
+                    LineMark(
+                        x: .value("Time", Date(timeIntervalSince1970: TimeInterval(sample.time))),
+                        y: .value("mV", sample.voltageMillivolts)
+                    )
+                    .foregroundStyle(.orange)
+                    if sample.charging {
+                        PointMark(
+                            x: .value("Time", Date(timeIntervalSince1970: TimeInterval(sample.time))),
+                            y: .value("mV", sample.voltageMillivolts)
+                        )
+                        .foregroundStyle(.green)
+                    }
+                }
+                .chartYScale(domain: .automatic(includesZero: false))
+                .frame(height: 160)
+                .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+
+                if let first = history.samples.first, let last = history.samples.last {
+                    row("Span", "\(Format.dayStamp(first.time)) → \(Format.dayStamp(last.time))")
+                    row("Samples", "\(history.samples.count) · every \(history.intervalSeconds / 60) min")
+                    let screen = history.samples.reduce(0) { $0 + $1.screenOnSeconds }
+                    row("Screen on", Format.uptime(screen))
+                    row("Latest", "\(last.percent)% · \(Format.voltage(last.voltageMillivolts))")
+                }
+            }
+        }
     }
 
     private func row(_ title: String, _ value: String) -> some View {

@@ -145,8 +145,8 @@ static lv_obj_t *add_button(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, i
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(btn, COLOR_OFF, 0);
     lv_obj_set_style_bg_color(btn, COLOR_PRESSED, LV_STATE_PRESSED);
-    lv_obj_set_gesture_bubble(btn, true);
-    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user_data);
+    // SHORT_CLICKED + scroll chain: a swipe scrolls or leaves the page instead of toggling.
+    ui_on_tap(btn, cb, user_data);
     return btn;
 }
 
@@ -207,6 +207,8 @@ void quick_settings_create(lv_obj_t *parent)
     lv_obj_set_scrollable(parent, true);
     lv_obj_set_scroll_dir(parent, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(parent, LV_SCROLLBAR_MODE_OFF);
+    // At the top/bottom edge, keep dragging into the home swipe (tileview).
+    lv_obj_set_scroll_chain_ver(parent, true);
     lv_obj_set_style_pad_bottom(parent, BOTTOM_PAD, 0);
 
     s_toggles[TOGGLE_DND] = add_tile(parent, 0, 0, LV_SYMBOL_EYE_CLOSE, "DND", lv_color_white(), on_toggle,

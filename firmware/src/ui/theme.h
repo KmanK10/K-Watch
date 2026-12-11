@@ -18,6 +18,10 @@ void ui_label_max_lines(lv_obj_t *label, int lines);
 // The rest of that touch is ignored, so a swipe that starts on a button never presses it.
 void ui_on_swipe(lv_obj_t *screen, lv_event_code_t gesture, void (*fn)(void));
 
+// Tap handler for controls inside a scrollable or swipeable screen: uses SHORT_CLICKED
+// (so a drag never counts as a press) and lets the scroll/swipe continue to the parent.
+void ui_on_tap(lv_obj_t *obj, lv_event_cb_t cb, void *user_data);
+
 // A light click from the motor each time a new value passes the middle of the wheel.
 // Uses the roller's user data.
 void ui_roller_haptics(lv_obj_t *roller);

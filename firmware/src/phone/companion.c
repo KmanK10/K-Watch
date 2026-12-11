@@ -187,7 +187,10 @@ static void on_send_event(struct ble_npl_event *ev)
 void companion_register(void (*on_message)(char *json))
 {
     s_on_message = on_message;
-    s_out_queue = xQueueCreate(OUT_QUEUE_LEN, sizeof(char *));
+    if (!s_out_queue) {
+        s_out_queue = xQueueCreate(OUT_QUEUE_LEN, sizeof(char *));
+    }
+    // The default event queue is new after each radio start, so rebuild these every time.
     ble_npl_event_init(&s_send_event, on_send_event, NULL);
     ble_npl_callout_init(&s_retry, nimble_port_get_dflt_eventq(), on_send_event, NULL);
     int rc = ble_gatts_count_cfg(s_services);
