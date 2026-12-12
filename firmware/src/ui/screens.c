@@ -116,9 +116,17 @@ static bool s_dragging;
 static lv_point_t s_drag_start;
 static lv_dir_t s_drag_dir;
 
+// Scroll events bubble, so a menu scrolling inside a tile looks like the tile view moved.
+static bool tileview_itself(lv_event_t *e)
+{
+    return lv_event_get_target(e) == s_tileview;
+}
+
 static void on_scroll_begin(lv_event_t *e)
 {
-    (void)e;
+    if (!tileview_itself(e)) {
+        return;
+    }
     lv_obj_t *active = lv_tileview_get_tile_active(s_tileview);
     s_dragging = finger_down();
     if (s_dragging) {
@@ -136,8 +144,7 @@ static void on_scroll_begin(lv_event_t *e)
 
 static void on_scroll(lv_event_t *e)
 {
-    (void)e;
-    if (!s_dragging || !finger_down()) {
+    if (!tileview_itself(e) || !s_dragging || !finger_down()) {
         return;
     }
     int32_t dx = lv_obj_get_scroll_x(s_tileview) - s_drag_start.x;
@@ -168,8 +175,7 @@ static void jump_home(void *arg)
 
 static void on_scroll_end(lv_event_t *e)
 {
-    (void)e;
-    if (finger_down()) {
+    if (!tileview_itself(e) || finger_down()) {
         return;
     }
     s_dragging = false;
