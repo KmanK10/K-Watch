@@ -54,6 +54,8 @@ final class AppModel: ObservableObject {
     /// Which tab is on screen. Reads wait until that tab is shown and its cache is stale.
     private var visiblePage: WatchPage = .weather
     private var historyFetch: Task<Void, Never>?
+    /// After a history read drops the link, wait before asking again. An immediate retry loops.
+    private var historyRetryAfter = Date.distantPast
 
     static let weatherRefreshID = "com.kiefermenard.kwatch.weather-refresh"
 
@@ -299,7 +301,7 @@ final class AppModel: ObservableObject {
             if diagnostics == nil {
                 await refreshDiagnostics(includeHistory: false)
             }
-            if batteryHistoryIsStale {
+            if batteryHistoryIsStale, Date() >= historyRetryAfter {
                 await refreshBatteryHistory()
             }
         }
@@ -345,11 +347,14 @@ final class AppModel: ObservableObject {
             )
             if case .batteryHistory(let history, _) = reply {
                 batteryHistory = history
+                historyRetryAfter = .distantPast
                 store(history, key: historyCacheKey)
             } else if case .failed(_, _, let message) = reply {
+                historyRetryAfter = Date().addingTimeInterval(20)
                 appendLog(.info, message)
             }
         } catch {
+            historyRetryAfter = Date().addingTimeInterval(20)
             appendLog(.info, error.localizedDescription)
         }
     }
