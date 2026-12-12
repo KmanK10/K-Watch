@@ -26,10 +26,7 @@ struct SettingsView: View {
             }
         }
         .background(Color.black)
-        .onAppear {
-            syncSliders()
-            Task { await model.refreshSettings() }
-        }
+        .onAppear { syncSliders() }
         .onChange(of: model.settings) { _, _ in
             syncSliders()
         }

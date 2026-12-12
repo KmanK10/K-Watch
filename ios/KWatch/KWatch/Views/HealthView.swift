@@ -20,7 +20,6 @@ struct HealthView: View {
             }
         }
         .background(Color.black)
-        .onAppear { Task { await model.refreshHealth() } }
         .refreshable { await model.refreshHealth() }
     }
 

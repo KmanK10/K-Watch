@@ -232,7 +232,7 @@ struct SettingsPatch: Encodable, Equatable {
     }
 }
 
-struct WatchSettings: Equatable {
+struct WatchSettings: Codable, Equatable {
     var brightness: Int
     var screenTimeout: Int
     var raiseToWake: Bool
@@ -259,7 +259,7 @@ struct WatchSettings: Equatable {
     static let goalRange = 1000 ... 50000
 }
 
-struct HealthSnapshot: Equatable {
+struct HealthSnapshot: Codable, Equatable {
     var date: String
     var today: Int
     var goal: Int
@@ -276,14 +276,14 @@ struct HealthSnapshot: Equatable {
     }
 }
 
-struct BatteryStatus: Equatable {
+struct BatteryStatus: Codable, Equatable {
     var percent: Int
     var voltageMillivolts: Int
     var charging: Bool
     var usb: Bool
 }
 
-struct BatterySample: Equatable, Identifiable {
+struct BatterySample: Codable, Equatable, Identifiable {
     var time: Int
     var percent: Int
     var voltageMillivolts: Int
@@ -299,12 +299,12 @@ struct BatterySample: Equatable, Identifiable {
     var id: String { "\(time)-\(voltageMillivolts)-\(percent)-\(screenOnSeconds)-\(charging)-\(usb)" }
 }
 
-struct BatteryHistory: Equatable {
+struct BatteryHistory: Codable, Equatable {
     var intervalSeconds: Int
     var samples: [BatterySample]
 }
 
-struct Diagnostics: Equatable {
+struct Diagnostics: Codable, Equatable {
     var firmware: String
     var uptime: Int
     var time: Int

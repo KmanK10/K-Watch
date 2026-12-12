@@ -53,7 +53,6 @@ struct DiagnosticsView: View {
         .scrollContentBackground(.hidden)
         .aboveTabBar()
         .background(Color.black)
-        .onAppear { Task { await model.refreshDiagnostics() } }
         .refreshable { await model.refreshDiagnostics() }
     }
 

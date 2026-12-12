@@ -5,6 +5,10 @@ import UIKit
 /// Owns the watch link, the forecast, and the screens' data.
 @MainActor
 final class AppModel: ObservableObject {
+    enum WatchPage: Hashable {
+        case weather, watch, health, diagnostics
+    }
+
     enum WeatherReason {
         case connect
         case watch(String)
@@ -43,6 +47,13 @@ final class AppModel: ObservableObject {
     private let weatherCacheKey = "weather.cache"
     private let temperatureKey = "temp.unit"
     private let windKey = "wind.unit"
+    private let settingsCacheKey = "cache.settings"
+    private let healthCacheKey = "cache.health"
+    private let diagnosticsCacheKey = "cache.diagnostics"
+    private let historyCacheKey = "cache.batteryHistory"
+    /// Which tab is on screen. Reads wait until that tab is shown and its cache is stale.
+    private var visiblePage: WatchPage = .weather
+    private var historyFetch: Task<Void, Never>?
 
     static let weatherRefreshID = "com.kiefermenard.kwatch.weather-refresh"
 
@@ -55,6 +66,10 @@ final class AppModel: ObservableObject {
             weather = cached
             syncNote = "Saved on this iPhone. It will go to the watch when it connects."
         }
+        settings = cached(WatchSettings.self, key: settingsCacheKey)
+        health = cached(HealthSnapshot.self, key: healthCacheKey)
+        diagnostics = cached(Diagnostics.self, key: diagnosticsCacheKey)
+        batteryHistory = cached(BatteryHistory.self, key: historyCacheKey)
 
         connection.onLink = { [weak self] link in
             self?.link = link
@@ -90,6 +105,7 @@ final class AppModel: ObservableObject {
 
     func sceneBecameActive() {
         location.requestOneShot()
+        Task { await refreshVisibleIfNeeded() }
         Task {
             // Let the link settle before the forecast write. The watch also pushes a small
             // status on its own, so this does not have to happen in the connect burst.
@@ -97,6 +113,13 @@ final class AppModel: ObservableObject {
             guard connection.isReady else { return }
             await refreshWeather(reason: .foreground)
         }
+    }
+
+    /// The selected tab. A page is read from the watch only when it is showing and the
+    /// cached copy is missing or out of date.
+    func pageShown(_ page: WatchPage) {
+        visiblePage = page
+        Task { await refreshVisibleIfNeeded() }
     }
 
     func setTemperature(_ unit: TemperatureUnit) {
@@ -176,6 +199,7 @@ final class AppModel: ObservableObject {
         await request("health.get") { message in
             if case .health(let health, _) = message {
                 self.health = health
+                self.store(health, key: self.healthCacheKey)
             }
         }
     }
@@ -184,6 +208,7 @@ final class AppModel: ObservableObject {
         await request("diag.get") { message in
             if case .diagnostics(let diagnostics, _) = message {
                 self.diagnostics = diagnostics
+                self.store(diagnostics, key: self.diagnosticsCacheKey)
             }
         }
         if includeHistory {
@@ -192,22 +217,16 @@ final class AppModel: ObservableObject {
     }
 
     func refreshBatteryHistory() async {
-        batteryHistoryLoading = true
-        defer { batteryHistoryLoading = false }
-        do {
-            let id = connection.makeID()
-            let reply = try await connection.request(
-                try MessageCodec.encode(BatteryHistoryRequest(id: id)),
-                id: id
-            )
-            if case .batteryHistory(let history, _) = reply {
-                batteryHistory = history
-            } else if case .failed(_, _, let message) = reply {
-                appendLog(.info, message)
-            }
-        } catch {
-            appendLog(.info, error.localizedDescription)
+        if let historyFetch {
+            await historyFetch.value
+            return
         }
+        let task = Task { @MainActor in
+            await self.loadBatteryHistory()
+        }
+        historyFetch = task
+        await task.value
+        historyFetch = nil
     }
 
     func pushSettings(_ patch: SettingsPatch) {
@@ -252,9 +271,86 @@ final class AppModel: ObservableObject {
     private func watchReady() {
         Task {
             await sendHello()
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard connection.isReady else { return }
-            await refreshSettings()
+            // Settings ride along on later changes. Read them once when nothing is cached.
+            if settings == nil {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard connection.isReady, settings == nil else { return }
+                await refreshSettings()
+            }
+            await refreshVisibleIfNeeded()
+        }
+    }
+
+    private func refreshVisibleIfNeeded() async {
+        guard connection.isReady else { return }
+        switch visiblePage {
+        case .weather:
+            break
+        case .watch:
+            if settings == nil {
+                await refreshSettings()
+            }
+        case .health:
+            if !healthIsCurrent {
+                await refreshHealth()
+            }
+        case .diagnostics:
+            if diagnostics == nil {
+                await refreshDiagnostics(includeHistory: false)
+            }
+            if batteryHistoryIsStale {
+                await refreshBatteryHistory()
+            }
+        }
+    }
+
+    private var healthIsCurrent: Bool {
+        guard let health else { return false }
+        return health.date == Self.todayStamp
+    }
+
+    private var batteryHistoryIsStale: Bool {
+        guard let history = batteryHistory, let latest = history.samples.map(\.time).max() else {
+            return true
+        }
+        let age = Date().timeIntervalSince1970 - TimeInterval(latest)
+        return age > TimeInterval(history.intervalSeconds + 60)
+    }
+
+    private static var todayStamp: String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date())
+    }
+
+    private func loadBatteryHistory() async {
+        guard connection.isReady else { return }
+        let showSpinner = batteryHistory == nil
+        if showSpinner {
+            batteryHistoryLoading = true
+        }
+        defer {
+            if showSpinner {
+                batteryHistoryLoading = false
+            }
+        }
+        do {
+            let id = connection.makeID()
+            let reply = try await connection.request(
+                try MessageCodec.encode(BatteryHistoryRequest(id: id)),
+                id: id
+            )
+            if case .batteryHistory(let history, _) = reply {
+                batteryHistory = history
+                store(history, key: historyCacheKey)
+            } else if case .failed(_, _, let message) = reply {
+                appendLog(.info, message)
+            }
+        } catch {
+            appendLog(.info, error.localizedDescription)
         }
     }
 
@@ -274,10 +370,12 @@ final class AppModel: ObservableObject {
                 report.battery = battery
                 report.uptime = uptime
                 diagnostics = report
+                store(report, key: diagnosticsCacheKey)
             }
             if var snapshot = health {
                 snapshot.today = steps
                 health = snapshot
+                store(snapshot, key: healthCacheKey)
             }
         case .planned(let type, _):
             appendLog(.info, "\(type) is reserved and not handled yet.")
@@ -429,6 +527,17 @@ final class AppModel: ObservableObject {
             Task { await refreshWeather(reason: .units) }
         }
         settings = incoming
+        store(incoming, key: settingsCacheKey)
+    }
+
+    private func cached<T: Decodable>(_ type: T.Type, key: String) -> T? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private func store<T: Encodable>(_ value: T, key: String) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        UserDefaults.standard.set(data, forKey: key)
     }
 
     private func persistUnits() {
