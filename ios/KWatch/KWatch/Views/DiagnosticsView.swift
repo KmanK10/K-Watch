@@ -103,17 +103,30 @@ struct DiagnosticsView: View {
                 Chart {
                     ForEach(voltageRuns(samples)) { run in
                         ForEach(run.samples) { sample in
-                            LineMark(
-                                x: .value("Time", Date(timeIntervalSince1970: TimeInterval(sample.time))),
-                                y: .value("mV", sample.voltageMillivolts),
-                                series: .value("Run", run.id)
-                            )
-                            .interpolationMethod(.linear)
-                            .foregroundStyle(run.charging ? Color.green : Color.orange)
+                            if let millivolts = plottedMillivolts(sample) {
+                                LineMark(
+                                    x: .value("Time", Date(timeIntervalSince1970: TimeInterval(sample.time))),
+                                    y: .value("mV", millivolts),
+                                    // A numeric series id gets folded into the Y scale and draws 4 V as millions.
+                                    series: .value("Run", "\(run.id)")
+                                )
+                                .interpolationMethod(.linear)
+                                .foregroundStyle(run.charging ? Color.green : Color.orange)
+                            }
                         }
                     }
                 }
-                .chartYScale(domain: .automatic(includesZero: false))
+                .chartYScale(domain: millivoltDomain(samples))
+                .chartYAxis {
+                    AxisMarks(position: .trailing) { value in
+                        AxisGridLine()
+                        AxisValueLabel {
+                            if let millivolts = value.as(Double.self) {
+                                Text(String(format: "%.2f", millivolts / 1000))
+                            }
+                        }
+                    }
+                }
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 3)) { _ in
                         AxisGridLine()
@@ -127,6 +140,21 @@ struct DiagnosticsView: View {
                 }
             }
         }
+    }
+
+    /// Li-ion voltages only. A stray reading would otherwise stretch the axis into scientific notation.
+    private func plottedMillivolts(_ sample: BatterySample) -> Double? {
+        let millivolts = Double(sample.voltageMillivolts)
+        guard (2500 ... 5000).contains(millivolts) else { return nil }
+        return millivolts
+    }
+
+    private func millivoltDomain(_ samples: [BatterySample]) -> ClosedRange<Double> {
+        let values = samples.compactMap(plottedMillivolts)
+        guard let lo = values.min(), let hi = values.max() else { return 3600 ... 4300 }
+        let span = hi - lo
+        let pad = span < 80 ? 40.0 : span * 0.15
+        return (lo - pad) ... (hi + pad)
     }
 
     private struct VoltageRun: Identifiable {

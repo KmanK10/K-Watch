@@ -199,19 +199,20 @@ enum MessageCodec {
     }
 
     /// cJSON sometimes prints whole numbers as integers and sometimes as `1.0`.
+    /// JSON numbers arrive as NSNumber. Casting that straight to Int can yield a huge
+    /// value, which is what stretched the battery chart into the millions.
     private static func intValue(_ value: Any?) -> Int? {
-        switch value {
-        case let int as Int:
-            return int
-        case let int as Int64:
-            return Int(int)
-        case let double as Double:
+        // NSNumber first. `as? Int` on a JSON number can bit-cast it into the millions.
+        if let number = value as? NSNumber {
+            let double = number.doubleValue
+            guard double.isFinite else { return nil }
             return Int(double.rounded())
-        case let number as NSNumber:
-            return Int(number.doubleValue.rounded())
-        default:
-            return nil
         }
+        if let int = value as? Int { return int }
+        if let double = value as? Double, double.isFinite {
+            return Int(double.rounded())
+        }
+        return nil
     }
 
     private static func boolValue(_ value: Any?) -> Bool? {
