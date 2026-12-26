@@ -30,6 +30,7 @@ static QueueHandle_t s_events;
 static esp_pm_lock_handle_t s_screen_lock;
 static bool s_imu_ok;
 static int32_t s_utc_offset;
+static bool s_clock_valid;
 
 static gpio_num_t event_pin(board_event_t evt)
 {
@@ -156,12 +157,13 @@ static void sync_clock_from_rtc(void)
     time_t build_time = mktime(&build);
 
     // A time before this firmware was built is certainly wrong. Use the build
-    // time until the phone provides the real time.
+    // time until the phone provides the real time. The RTC is left alone, so after another
+    // restart it is still known to be wrong.
     struct tm t = {0};
-    if (!hwclock_get_time(&t) || mktime(&t) < build_time) {
+    s_clock_valid = hwclock_get_time(&t) && mktime(&t) >= build_time;
+    if (!s_clock_valid) {
         t = build;
-        hwclock_set_time(&t);
-        ESP_LOGW(TAG, "RTC time invalid, set to build time");
+        ESP_LOGW(TAG, "RTC time invalid, using build time");
     }
     struct timeval tv = {.tv_sec = mktime(&t)};
     settimeofday(&tv, NULL);
@@ -225,6 +227,12 @@ void board_set_time(const struct tm *t)
     hwclock_set_time(&copy);
     struct timeval tv = {.tv_sec = mktime(&copy)};
     settimeofday(&tv, NULL);
+    s_clock_valid = true;
+}
+
+bool board_clock_valid(void)
+{
+    return s_clock_valid;
 }
 
 void board_rearm(board_event_t evt)

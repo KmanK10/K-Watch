@@ -252,7 +252,8 @@ Reply:
 
 Samples of battery level over time for development (percent, millivolts, charging/USB,
 how long the screen was on since the previous sample, and which power modes were on).
-One sample about every 5 minutes while a battery is present and the clock is valid,
+One sample about every 5 minutes while a battery is present and the clock is valid
+(after the watch has been fully off, that means once the phone has set the time),
 plus extra samples when charging, USB, BLE, power saver, or sleep mode changes.
 Keeps about 48 hours. The mode flags are for estimating drain later; the apps do not
 show them. Samples saved before those flags existed read as all off.

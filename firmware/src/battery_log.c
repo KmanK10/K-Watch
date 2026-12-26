@@ -3,6 +3,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "board.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs.h"
@@ -12,7 +13,6 @@
 #define NVS_NS           "batlog"
 #define NVS_KEY          "ring"
 #define LOG_VERSION      1
-#define FIRST_VALID_YEAR 2024
 
 static const char *TAG = "batlog";
 
@@ -28,14 +28,6 @@ static int64_t s_last_sample_us;
 static int64_t s_screen_on_since_us;   // 0 while the screen is off
 static uint32_t s_screen_on_accum_s;   // uncredited screen-on seconds since last sample
 static bool s_have_sample;
-
-static bool clock_ok(void)
-{
-    time_t now = time(NULL);
-    struct tm t;
-    localtime_r(&now, &t);
-    return t.tm_year + 1900 >= FIRST_VALID_YEAR;
-}
 
 static void save_ring(void)
 {
@@ -100,7 +92,7 @@ static uint32_t take_screen_on_s(void)
 
 static void record(const pmu_status_t *p, bool force_reason)
 {
-    if (!p->battery_present || !clock_ok()) {
+    if (!p->battery_present || !board_clock_valid()) {
         return;
     }
 
