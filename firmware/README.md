@@ -52,6 +52,23 @@ and [reference initialization](https://github.com/Xinyuan-LilyGO/TTGO_TWatch_Lib
 The AXP202 register definitions follow the
 [LilyGo AXP20X driver](https://github.com/Xinyuan-LilyGO/TTGO_TWatch_Library/blob/master/src/drive/axp/axp20x.cpp).
 
+## S3 battery
+
+The AXP2101's own percent is far off for this cell, so the S3 works it out from the
+voltage. The curve in `src/hal/battery_gauge.c` comes from a full discharge logged on
+the watch (December 12-14, 2026: 30.4 hours with Bluetooth on), and is linear in time left.
+
+- **Shutdown:** below 3.30 V for a minute on battery, the watch shows "Battery empty"
+  for 10 seconds and turns off. Plugging in cancels it, and it never happens on USB power.
+- **Time left:** scaled from the measured run. Modes other than Bluetooth on use
+  estimated draw relative to it.
+- **New cell or a new run:** export the battery history to a CSV with `elapsed_h` and
+  `voltage_mv` columns, run `python3 tools/battery_curve.py run.csv`, and update the curve
+  and `MEASURED_FULL_HOURS` in `src/battery_life.c`.
+
+The 2020 V3 still uses the AXP202's percent and has no automatic shutdown, because no
+discharge has been measured on it.
+
 ## Verification
 
 ```sh
@@ -60,9 +77,12 @@ pio run -e twatch-2020-v3
 pio run -e twatch-s3
 ```
 
-The host test compiles the AXP202 driver against simulated I2C registers and
-checks power/charging setup, interrupt decoding, battery status, and failures.
-It requires Python 3 and a C compiler (`cc`, or set `CC`).
+The host tests need Python 3 and a C compiler (`cc`, or set `CC`):
+
+- `test_pmu_axp202.py` compiles the AXP202 driver against simulated I2C registers
+  and checks power/charging setup, interrupt decoding, battery status, and failures.
+- `test_battery.py` does the same for the AXP2101 battery status, and replays the
+  logged discharge in `tests/data/` through the percent, time-left and shutdown code.
 
 Hardware validation is still required: check display/touch alignment, button
 wake, charging/USB events, vibration, step counting, wrist wake, Bluetooth

@@ -8,6 +8,7 @@
 #define BUZZ_EVERY_MS 2500
 
 static lv_obj_t *s_screen;
+static lv_obj_t *s_icon;
 static lv_obj_t *s_title;
 static lv_obj_t *s_detail;
 static lv_obj_t *s_stop;
@@ -44,9 +45,8 @@ static void build(void)
 {
     s_screen = ui_screen_create();
 
-    lv_obj_t *icon = ui_label(s_screen, &lv_font_montserrat_48, UI_COLOR_ACCENT);
-    lv_label_set_text(icon, LV_SYMBOL_BELL);
-    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -70);
+    s_icon = ui_label(s_screen, &lv_font_montserrat_48, UI_COLOR_ACCENT);
+    lv_obj_align(s_icon, LV_ALIGN_CENTER, 0, -70);
 
     s_title = ui_label(s_screen, &lv_font_montserrat_20, lv_color_white());
     lv_obj_align(s_title, LV_ALIGN_CENTER, 0, -14);
@@ -63,13 +63,20 @@ static void build(void)
     lv_obj_add_event_cb(s_snooze, on_button, LV_EVENT_CLICKED, NULL);
 }
 
-void alert_show(const char *title, const char *detail, void (*on_stop_cb)(void), void (*on_snooze_cb)(void))
+static void set_content(const char *symbol, const char *title, const char *detail)
 {
     if (!s_screen) {
         build();
     }
+    lv_label_set_text(s_icon, symbol);
     lv_label_set_text(s_title, title);
     lv_label_set_text(s_detail, detail ? detail : "");
+}
+
+void alert_show(const char *title, const char *detail, void (*on_stop_cb)(void), void (*on_snooze_cb)(void))
+{
+    set_content(LV_SYMBOL_BELL, title, detail);
+    lv_obj_set_hidden(s_stop, false);
     s_on_stop = on_stop_cb;
     s_on_snooze = on_snooze_cb;
 
@@ -87,6 +94,17 @@ void alert_show(const char *title, const char *detail, void (*on_stop_cb)(void),
         buzz(NULL);
         s_buzz = lv_timer_create(buzz, BUZZ_EVERY_MS, NULL);
     }
+}
+
+void alert_show_notice(const char *symbol, const char *title, const char *detail)
+{
+    set_content(symbol, title, detail);
+    stop_buzzing();
+    s_on_stop = NULL;
+    s_on_snooze = NULL;
+    lv_obj_set_hidden(s_stop, true);
+    lv_obj_set_hidden(s_snooze, true);
+    ui_show_overlay(s_screen);
 }
 
 void alert_dismiss(void)
