@@ -41,6 +41,8 @@ Battery is a 502530 LiPo (5.0 x 25 x 30 mm), realistically ~300-350 mAh.
 
 Measuring: the AXP2101 has a fuel gauge but no battery current reading, so the built-in
 option is logging battery voltage/percent over several hours and estimating the average.
+Measured December 2026: 30.4 h from full to the 3.30 V shutdown with Bluetooth on and 20 min of
+screen time, roughly 10-12 mA average. See the S3 battery section of `firmware/README.md`.
 A cheap inline USB meter is better for quick before/after checks.
 
 ## Roadmap
