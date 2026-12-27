@@ -104,6 +104,8 @@ void pmu_get_status(pmu_status_t *s)
     s->usb_connected = (status[0] & (1 << 5)) != 0;
     s->battery_present = (status[1] & (1 << 5)) != 0;
     s->charging = s->battery_present && (status[1] & (1 << 6));
+    s->external_power = s->usb_connected || s->charging;
+    s->fresh = true;
     if (!s->battery_present) {
         return;
     }

@@ -6,7 +6,7 @@
 
 #include "cJSON.h"
 
-// How often a sample is taken while the clock is valid and a battery is present.
+// How often a sample is taken while the clock is valid (see board_clock_valid) and a battery is present.
 #define BATTERY_LOG_INTERVAL_S  300
 // Ring buffer: 48 hours at one sample every 5 minutes (~6KB in NVS).
 #define BATTERY_LOG_CAPACITY    (48 * 12)

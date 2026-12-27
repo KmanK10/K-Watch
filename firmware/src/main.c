@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include "alarms.h"
+#include "battery_guard.h"
 #include "battery_log.h"
 #include "board.h"
 #include "companion_api.h"
@@ -62,6 +63,7 @@ static int64_t s_screen_on_since_us;
 static bool s_lock_wanted;   // touch lock or sleep mode is on
 static bool s_unlocked;      // the button unlocked touch until the screen next turns off
 static bool s_touch_locked;
+static battery_guard_t s_battery_guard;
 
 static bool quiet(void)
 {
@@ -214,6 +216,7 @@ static void handle_pmu(void)
     if (evt & (PMU_EVT_USB_IN | PMU_EVT_USB_OUT | PMU_EVT_CHARGE_START | PMU_EVT_CHARGE_DONE |
                PMU_EVT_BATTERY_IN | PMU_EVT_BATTERY_OUT)) {
         battery_log_poll(true);
+        s_battery_guard.next_check_ms = 0;
     }
     if (evt & (PMU_EVT_USB_IN | PMU_EVT_CHARGE_START)) {
         screen_on();
@@ -507,6 +510,54 @@ static void power_off(void)
     lv_timer_set_repeat_count(t, 1);
 }
 
+// Turns the watch off before the battery is drained far enough to damage it.
+static void check_battery_empty(void)
+{
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (PMU_EMPTY_MV == 0 || now_ms < s_battery_guard.next_check_ms) {
+        return;
+    }
+    pmu_status_t p;
+    pmu_get_status(&p);
+    const battery_guard_input_t in = {
+        .fresh = p.fresh && p.battery_present,
+        .external_power = p.external_power,
+        .mv = p.battery_mv,
+        .busy = alert_is_showing() || pairing_is_showing(),
+    };
+    switch (battery_guard_update(&s_battery_guard, &in, PMU_EMPTY_MV, now_ms)) {
+    case BATTERY_GUARD_NONE:
+        break;
+    case BATTERY_GUARD_WARN:
+        ESP_LOGW(TAG, "battery empty at %u mV, turning off", p.battery_mv);
+        alert_show_notice(LV_SYMBOL_BATTERY_EMPTY, "Battery empty", "Turning off");
+        screen_on_for(NOTIFY_TIMEOUT_MS + BATTERY_GUARD_NOTICE_MS);
+        if (!quiet()) {
+            haptics_play(HAPTIC_NOTIFY);
+        }
+        battery_log_poll(true);
+        break;
+    case BATTERY_GUARD_CANCEL:
+        ESP_LOGI(TAG, "plugged in, staying on");
+        alert_dismiss();
+        screen_on();
+        break;
+    case BATTERY_GUARD_POWER_OFF:
+        steps_save(true);
+        pmu_power_off();
+        break;
+    }
+}
+
+static TickType_t ticks_until_battery_check(void)
+{
+    if (PMU_EMPTY_MV == 0) {
+        return portMAX_DELAY;
+    }
+    int64_t ms = s_battery_guard.next_check_ms - esp_timer_get_time() / 1000;
+    return ms <= 0 ? 0 : pdMS_TO_TICKS(ms) + 1;
+}
+
 // Wipes settings, alarms, steps, the app order and the iPhone pairing, then starts fresh.
 static void factory_reset(void)
 {
@@ -569,7 +620,8 @@ void app_main(void)
     settings_screen_set_phone_paired(phone_is_paired());
 
     while (true) {
-        TickType_t wait = run_screen();
+        TickType_t until_screen = run_screen();
+        TickType_t wait = until_screen;
         TickType_t until_midnight = steps_ticks_until_midnight();
         wait = until_midnight < wait ? until_midnight : wait;
         TickType_t until_timer = countdown_ticks_until_done();
@@ -587,19 +639,28 @@ void app_main(void)
         if (until_bat < wait) {
             wait = until_bat;
         }
+        if (s_battery_guard.warned) {
+            // Alarms and timers are held during the shutdown notice, so an overdue one must not spin the loop.
+            wait = until_screen;
+        }
+        TickType_t until_check = ticks_until_battery_check();
+        wait = until_check < wait ? until_check : wait;
         QueueSetMemberHandle_t ready = xQueueSelectFromSet(s_event_set, wait);
         sleep_schedule_check();
         steps_check_day();
         check_step_goal();
         battery_log_poll(false);
-        if (countdown_check_done()) {
+        check_battery_empty();
+        // Nothing else gets to replace the shutdown notice; it either ends in power off or a charger.
+        bool turning_off = s_battery_guard.warned;
+        if (!turning_off && countdown_check_done()) {
             ESP_LOGI(TAG, "timer done");
             s_alarm_ringing = false;
             alert_show("Time's up", "Timer finished", screen_on, NULL);
             screen_on_for(ALERT_TIMEOUT_MS);
         }
         size_t alarm;
-        if (alarms_check_due(&alarm)) {
+        if (!turning_off && alarms_check_due(&alarm)) {
             ring_alarm(alarm);
         }
 

@@ -20,6 +20,10 @@ esp_err_t board_init(QueueHandle_t events);
 // Sets both the RTC chip and the system clock from local time. The RTC keeps local time.
 void board_set_time(const struct tm *t);
 
+// False while the clock is only the firmware's build time, after the RTC lost power. True once
+// the phone sets it, or straight away if the RTC kept running.
+bool board_clock_valid(void);
+
 // The local time zone as a fixed offset from UTC (seconds east), from the companion app.
 // Until it's known the offset is 0, so time(NULL) is local time rather than true UTC.
 // Changing it keeps the local time the same and saves it for the next boot.

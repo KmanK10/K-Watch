@@ -5,6 +5,15 @@
 
 #include "esp_err.h"
 
+// Below this on battery the cell is empty and the watch should turn itself off.
+// 0 where no discharge has been measured (the 2020 V3); it then runs until the PMU cuts out.
+#if defined(BOARD_TWATCH_S3)
+#include "battery_gauge.h"
+#define PMU_EMPTY_MV BATTERY_GAUGE_EMPTY_MV
+#else
+#define PMU_EMPTY_MV 0
+#endif
+
 typedef enum {
     PMU_EVT_BUTTON_SHORT  = 1 << 0,
     PMU_EVT_BUTTON_LONG   = 1 << 1,
@@ -17,7 +26,9 @@ typedef enum {
 } pmu_event_t;
 
 typedef struct {
+    bool fresh;            // false when the PMU could not be read and older values were kept
     bool usb_connected;
+    bool external_power;   // the watch is not running from the battery
     bool battery_present;
     bool charging;
     int battery_percent;   // -1 when no battery

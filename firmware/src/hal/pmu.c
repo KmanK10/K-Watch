@@ -5,14 +5,23 @@
 
 #if defined(BOARD_TWATCH_S3)
 
+#include "battery_gauge.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "i2c_bus.h"
 
 #define AXP2101_ADDR        0x34
 #define AXP2101_CHIP_ID     0x4A
 
 #define REG_STATUS1         0x00
+#define STATUS1_BATTERY     (1 << 3)
+#define STATUS1_VBUS_GOOD   (1 << 5)
 #define REG_STATUS2         0x01
+#define STATUS2_CHG_MASK    0x07
+#define STATUS2_CHG_DONE    4
+#define STATUS2_VBUS_LIMITED (1 << 3)
 #define REG_IC_TYPE         0x03
 #define REG_COMMON_CFG      0x10
 #define COMMON_SOFT_PWROFF  (1 << 0)
@@ -38,7 +47,6 @@
 #define REG_LDO_ONOFF1      0x91
 #define REG_ALDO1_VOL       0x92
 #define REG_BLDO2_VOL       0x97
-#define REG_BAT_PERCENT     0xA4
 
 // REG_LDO_ONOFF0 bits
 #define LDO_ALDO1           (1 << 0)  // RTC backup supply
@@ -60,6 +68,10 @@
 #define IRQ3_CHG_START      (1 << 3)
 #define IRQ3_CHG_DONE       (1 << 4)
 
+// Anything outside this is a bad reading, not a LiPo.
+#define VBAT_MIN_MV         2500
+#define VBAT_MAX_MV         4500
+
 #define LDO_MV(mv)          (((mv) - 500) / 100)
 
 // The cells used in this watch are standard 3.7V LiPos: never charge above 4.2V.
@@ -70,48 +82,17 @@
 
 static const char *TAG = "pmu";
 static i2c_master_dev_handle_t s_dev;
-static pmu_status_t s_last;   // last good reading; I2C glitches keep the UI stable
-
-static bool read8(uint8_t reg, uint8_t *out)
-{
-    return i2c_reg_read(s_dev, reg, out, 1) == ESP_OK;
-}
-
-// Coarse fallback when the gauge returns nonsense (common during charge noise).
-static int percent_from_mv(uint16_t mv)
-{
-    if (mv >= 4150) {
-        return 100;
-    }
-    if (mv >= 4100) {
-        return 90;
-    }
-    if (mv >= 4000) {
-        return 80;
-    }
-    if (mv >= 3900) {
-        return 70;
-    }
-    if (mv >= 3800) {
-        return 55;
-    }
-    if (mv >= 3700) {
-        return 40;
-    }
-    if (mv >= 3600) {
-        return 25;
-    }
-    if (mv >= 3500) {
-        return 15;
-    }
-    if (mv >= 3300) {
-        return 5;
-    }
-    return 0;
-}
+static SemaphoreHandle_t s_lock;   // guards s_last and s_gauge
+static pmu_status_t s_last = {.battery_percent = -1};   // last good reading; I2C glitches keep the UI stable
+static battery_gauge_t s_gauge;
+static bool s_backlight_on;
 
 esp_err_t pmu_init(void)
 {
+    s_lock = xSemaphoreCreateMutex();
+    if (!s_lock) {
+        return ESP_ERR_NO_MEM;
+    }
     s_dev = i2c_bus_add_main(AXP2101_ADDR);
 
     uint8_t id;
@@ -181,52 +162,66 @@ uint32_t pmu_read_events(void)
     return evt;
 }
 
-void pmu_get_status(pmu_status_t *s)
+static void read_status(pmu_status_t *s)
 {
-    uint8_t st1 = 0, st2 = 0;
-    if (!read8(REG_STATUS1, &st1) || !read8(REG_STATUS2, &st2)) {
+    uint8_t st[2] = {0};
+    if (i2c_reg_read(s_dev, REG_STATUS1, st, sizeof(st)) != ESP_OK) {
         *s = s_last;
+        s->fresh = false;
         return;
     }
 
-    s->usb_connected = (st1 & (1 << 5)) && !(st2 & (1 << 3));
-    s->battery_present = (st1 & (1 << 3)) != 0;
-    s->charging = ((st2 >> 5) & 0x03) == 0x01;
+    bool vbus = (st[0] & STATUS1_VBUS_GOOD) != 0;
+    *s = (pmu_status_t){
+        .usb_connected = vbus && !(st[1] & STATUS2_VBUS_LIMITED),
+        .battery_present = (st[0] & STATUS1_BATTERY) != 0,
+        .charging = ((st[1] >> 5) & 0x03) == 0x01,
+        .battery_percent = -1,
+    };
+    // A weak charger can drop out of usb_connected while still powering the watch.
+    s->external_power = vbus || s->charging;
 
     if (!s->battery_present) {
-        s->battery_mv = 0;
-        s->battery_percent = -1;
+        s_gauge = (battery_gauge_t){0};
+        s->fresh = true;
         s_last = *s;
         return;
     }
 
     uint8_t v[2] = {0};
-    uint8_t raw_pct = 0xFF;
-    bool mv_ok = i2c_reg_read(s_dev, REG_ADC_VBAT_H, v, 2) == ESP_OK;
-    bool pct_ok = read8(REG_BAT_PERCENT, &raw_pct);
-    if (!mv_ok || !pct_ok) {
-        *s = s_last;
-        s->usb_connected = (st1 & (1 << 5)) && !(st2 & (1 << 3));
-        s->charging = ((st2 >> 5) & 0x03) == 0x01;
-        s->battery_present = true;
+    bool ok = i2c_reg_read(s_dev, REG_ADC_VBAT_H, v, sizeof(v)) == ESP_OK;
+    uint16_t mv = ((v[0] & 0x1F) << 8) | v[1];
+    if (!ok || mv < VBAT_MIN_MV || mv > VBAT_MAX_MV) {
+        s->battery_mv = s_last.battery_mv;
+        s->battery_percent = s_last.battery_percent;
         return;
     }
 
-    s->battery_mv = ((v[0] & 0x1F) << 8) | v[1];
-    if (raw_pct <= 100) {
-        s->battery_percent = raw_pct;
-        // Charge noise can report 0% while VBAT is clearly full — trust voltage then.
-        if (raw_pct == 0 && s->battery_mv >= 3900) {
-            s->battery_percent = percent_from_mv(s->battery_mv);
-        }
-    } else {
-        s->battery_percent = percent_from_mv(s->battery_mv);
-    }
+    s->battery_mv = mv;
+    // The AXP2101's own percent (0xA4) is far off for this cell, so it comes from the voltage.
+    const battery_gauge_input_t in = {
+        .mv = mv,
+        .external_power = s->external_power,
+        .charging = s->charging,
+        .charge_done = vbus && (st[1] & STATUS2_CHG_MASK) == STATUS2_CHG_DONE,
+        .loaded = s_backlight_on,
+    };
+    s->battery_percent = battery_gauge_update(&s_gauge, &in, esp_timer_get_time() / 1000);
+    s->fresh = true;
     s_last = *s;
+}
+
+void pmu_get_status(pmu_status_t *s)
+{
+    // The phone status push reads this from the timer task while the main loop does too.
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    read_status(s);
+    xSemaphoreGive(s_lock);
 }
 
 void pmu_set_backlight_power(bool on)
 {
+    s_backlight_on = on;
     i2c_reg_update(s_dev, REG_LDO_ONOFF0, LDO_ALDO2, on ? LDO_ALDO2 : 0);
 }
 
