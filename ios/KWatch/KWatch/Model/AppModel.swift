@@ -43,7 +43,7 @@ final class AppModel: ObservableObject {
 
     private var started = false
     private var registeredRefresh = false
-    private var flight: (temperature: TemperatureUnit, wind: WindUnit, task: Task<WeatherPayload, Error>)?
+    private var flight: (point: GeoPoint, temperature: TemperatureUnit, wind: WindUnit, task: Task<WeatherPayload, Error>)?
     private let weatherCacheKey = "weather.cache"
     private let temperatureKey = "temp.unit"
     private let windKey = "wind.unit"
@@ -146,7 +146,8 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func refreshWeather(reason: WeatherReason) async -> Bool {
-        if case .foreground = reason, let weather, !weather.isStale {
+        if case .foreground = reason, let weather, !weather.isStale,
+           location.coordinate.map(weather.covers) ?? true {
             if !connection.isReady {
                 syncNote = "Saved on this iPhone. It will go to the watch when it connects."
             }
@@ -168,6 +169,9 @@ final class AppModel: ObservableObject {
             banner = nil
             return true
         } catch is CancellationError {
+            return false
+        } catch let error as URLError where error.code == .cancelled {
+            // Replaced by a newer request for another place or unit.
             return false
         } catch {
             let failure = error
@@ -418,16 +422,15 @@ final class AppModel: ObservableObject {
     }
 
     private func loadForecast() async throws -> WeatherPayload {
-        if let flight, flight.temperature == temperature, flight.wind == wind {
+        guard let point = try await location.currentCoordinate() else {
+            throw WeatherError.noLocation
+        }
+        let temperature = self.temperature
+        let wind = self.wind
+        if let flight, flight.point.isNear(point), flight.temperature == temperature, flight.wind == wind {
             return try await flight.task.value
         }
         flight?.task.cancel()
-        let temperature = self.temperature
-        let wind = self.wind
-        let point = try await resolveCoordinate()
-        if let flight, flight.temperature == temperature, flight.wind == wind {
-            return try await flight.task.value
-        }
         let task = Task {
             let place = await self.location.resolvedPlace(near: point)
             return try await self.weatherService.fetch(
@@ -438,7 +441,7 @@ final class AppModel: ObservableObject {
                 place: place
             )
         }
-        flight = (temperature, wind, task)
+        flight = (point, temperature, wind, task)
         do {
             let payload = try await task.value
             if flight?.task == task { flight = nil }
@@ -447,21 +450,6 @@ final class AppModel: ObservableObject {
             if flight?.task == task { flight = nil }
             throw error
         }
-    }
-
-    private func resolveCoordinate() async throws -> GeoPoint {
-        if let coordinate = location.coordinate {
-            return coordinate
-        }
-        location.requestOneShot()
-        for _ in 0 ..< 32 {
-            try await Task.sleep(nanoseconds: 250_000_000)
-            if Task.isCancelled { throw CancellationError() }
-            if let coordinate = location.coordinate {
-                return coordinate
-            }
-        }
-        throw WeatherError.noLocation
     }
 
     @discardableResult
