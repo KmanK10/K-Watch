@@ -2,11 +2,13 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "alarms.h"
 #include "battery_log.h"
+#include "big_heap.h"
 #include "board.h"
 #include "cJSON.h"
 #include "esp_app_desc.h"
@@ -456,7 +458,9 @@ void companion_api_handle(const char *json)
     double id_value = 0;
     get_number(req, "id", &id_value);
     int id = (int)id_value;
-    ESP_LOGI(TAG, "app: %s", type);
+    ESP_LOGI(TAG, "app: %s (internal RAM %u free, %u lowest)", type,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
 
     read_utc_offset(req);
     if (strcmp(type, "hello") == 0) {
@@ -504,6 +508,9 @@ void companion_api_on_find(void (*cb)(void))
 
 void companion_api_init(void)
 {
+    // A battery history reply is over a thousand small blocks.
+    cJSON_InitHooks(&(cJSON_Hooks){.malloc_fn = big_malloc, .free_fn = free});
+
     const esp_timer_create_args_t stale = {.callback = on_stale_timer, .name = "weather_stale"};
     if (esp_timer_create(&stale, &s_stale_timer) == ESP_OK) {
         esp_timer_start_periodic(s_stale_timer, STALE_CHECK_US);

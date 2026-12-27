@@ -14,6 +14,10 @@ extern const ble_uuid128_t COMPANION_SVC_UUID;
 // task and takes ownership of the malloc'd, NUL-terminated message.
 void companion_register(void (*on_message)(char *json));
 
+// Drops unsent messages and releases what companion_register() took from NimBLE. Call after the
+// Bluetooth host has stopped and before it is torn down.
+void companion_unregister(void);
+
 // For the GAP events the service cares about (subscribe, disconnect, notify done).
 void companion_gap_event(const struct ble_gap_event *ev);
 

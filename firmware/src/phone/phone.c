@@ -261,6 +261,13 @@ static void reset_link_state(void)
     memset(&s_media, 0, sizeof(s_media));
 }
 
+// NimBLE fails every outstanding request before it reports a disconnect. A request started
+// from one of those callbacks would outlive the link and time out into the next session.
+static bool link_lost(const struct ble_gatt_error *err)
+{
+    return err->status == BLE_HS_ENOTCONN;
+}
+
 // ---- Write queue (used once setup is done) ----
 
 static void fail_request(void);
@@ -273,6 +280,9 @@ static int on_queued_write(uint16_t conn, const struct ble_gatt_error *err,
     (void)conn;
     (void)attr;
     (void)arg;
+    if (link_lost(err) || s_write_count == 0) {
+        return 0;
+    }
     bool was_ancs_request = s_writes[0].is_ancs_request;
     if (err->status != 0) {
         ESP_LOGW(TAG, "write to 0x%04x failed: %d", s_writes[0].handle, err->status);
@@ -622,6 +632,9 @@ static int on_sync_op(uint16_t conn, const struct ble_gatt_error *err, struct bl
 {
     (void)conn;
     (void)arg;
+    if (link_lost(err)) {
+        return 0;
+    }
     if (s_sync_step == 0 && err->status == 0 && attr) {
         uint8_t buf[10];
         uint16_t len = 0;
@@ -718,6 +731,9 @@ static int on_time_read(uint16_t conn, const struct ble_gatt_error *err,
 {
     (void)conn;
     (void)arg;
+    if (link_lost(err)) {
+        return 0;
+    }
     if (err->status == 0 && attr) {
         uint8_t buf[10];
         uint16_t len = 0;
@@ -741,7 +757,9 @@ static int on_svc(uint16_t conn, const struct ble_gatt_error *err,
         s->end = svc->end_handle;
         return 0;
     }
-    run_step(s->after_svc);
+    if (!link_lost(err)) {
+        run_step(s->after_svc);
+    }
     return 0;
 }
 
@@ -781,7 +799,9 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *err,
         match_chr(s, chr);
         return 0;
     }
-    run_step(s->after_chrs);
+    if (!link_lost(err)) {
+        run_step(s->after_chrs);
+    }
     return 0;
 }
 
@@ -821,7 +841,9 @@ static int on_dsc(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_
         }
         return 0;
     }
-    run_step(s->after_dscs);
+    if (!link_lost(err)) {
+        run_step(s->after_dscs);
+    }
     return 0;
 }
 
@@ -830,6 +852,9 @@ static int on_setup_write(uint16_t conn, const struct ble_gatt_error *err,
 {
     (void)conn;
     (void)attr;
+    if (link_lost(err)) {
+        return 0;
+    }
     if (err->status != 0) {
         ESP_LOGW(TAG, "setup write failed: %d", err->status);
     }
@@ -1369,6 +1394,9 @@ static void radio_off(void)
     if (rc != 0) {
         ESP_LOGW(TAG, "nimble_port_stop failed: %d", rc);
     }
+    // These live in NimBLE's memory, so release them while it still exists.
+    companion_unregister();
+    ble_npl_event_deinit(&s_cmd_event);
     esp_err_t err = nimble_port_deinit();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "nimble_port_deinit: %s", esp_err_to_name(err));

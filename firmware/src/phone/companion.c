@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "big_heap.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -65,7 +66,7 @@ static void on_chunk(const uint8_t *data, size_t len)
         return;
     }
     if (!s_in) {
-        s_in = malloc(MAX_MESSAGE + 1);
+        s_in = big_malloc(MAX_MESSAGE + 1);
         if (!s_in) {
             s_in_started = false;
             return;
@@ -81,7 +82,7 @@ static void on_chunk(const uint8_t *data, size_t len)
 
     if (flags & FLAG_END) {
         s_in_started = false;
-        char *msg = malloc(s_in_len + 1);
+        char *msg = big_malloc(s_in_len + 1);
         if (!msg) {
             return;
         }
@@ -176,17 +177,12 @@ static void pump(void)
 
         struct os_mbuf *om = ble_hs_mbuf_from_flat(chunk, n + 1);
         int rc = om ? ble_gatts_notify_custom(s_conn, s_tx_handle, om) : BLE_HS_ENOMEM;
+        // The call takes the buffer even when it fails, so it must not be freed here.
         if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) {
-            if (om) {
-                os_mbuf_free_chain(om);
-            }
             schedule_pump(RETRY_MS);
             return;
         }
         if (rc != 0) {
-            if (om) {
-                os_mbuf_free_chain(om);
-            }
             ESP_LOGW(TAG, "send failed: %d", rc);
             free(s_out);
             s_out = NULL;
@@ -222,6 +218,7 @@ void companion_register(void (*on_message)(char *json))
         s_out_queue = xQueueCreate(OUT_QUEUE_LEN, sizeof(char *));
     }
     // The default event queue is new after each radio start, so rebuild these every time.
+    // companion_unregister() must have released the old ones first.
     ble_npl_event_init(&s_send_event, on_send_event, NULL);
     ble_npl_callout_init(&s_pace, nimble_port_get_dflt_eventq(), on_send_event, NULL);
     int rc = ble_gatts_count_cfg(s_services);
@@ -231,6 +228,18 @@ void companion_register(void (*on_message)(char *json))
     if (rc != 0) {
         ESP_LOGE(TAG, "could not add the companion service: %d", rc);
     }
+}
+
+void companion_unregister(void)
+{
+    s_subscribed = false;
+    s_conn = BLE_HS_CONN_HANDLE_NONE;
+    s_in_started = false;
+    drop_outgoing();
+    // Both live in NimBLE's memory, which goes away with the radio. Left set, the next
+    // start would reuse the old pointers.
+    ble_npl_callout_deinit(&s_pace);
+    ble_npl_event_deinit(&s_send_event);
 }
 
 void companion_gap_event(const struct ble_gap_event *ev)
@@ -270,7 +279,7 @@ bool companion_send(const char *json)
         ESP_LOGW(TAG, "outgoing message %u bytes, limit %u", (unsigned)len, (unsigned)MAX_MESSAGE);
         return false;
     }
-    char *copy = strdup(json);
+    char *copy = big_strdup(json);
     if (!copy) {
         return false;
     }

@@ -29,9 +29,9 @@ CONFIG_BT_NIMBLE_SVC_GAP_APPEARANCE=0xC1
 
 # LVGL
 CONFIG_LV_COLOR_DEPTH_16=y
-# Widgets come from the normal heap (internal RAM first, then PSRAM), not a fixed
-# 48KB pool that every screen and notification shares and can run out of.
-CONFIG_LV_USE_CLIB_MALLOC=y
+# Widgets come from PSRAM (src/hal/big_heap.c), not a fixed 48KB pool that every screen and
+# notification shares, and not internal RAM, which the Bluetooth radio must never run out of.
+CONFIG_LV_USE_CUSTOM_MALLOC=y
 CONFIG_LV_USE_ASSERT_MALLOC=y
 CONFIG_LV_USE_ASSERT_NULL=y
 CONFIG_LV_FONT_MONTSERRAT_16=y
