@@ -71,9 +71,12 @@ static void irq_pin_init(board_event_t evt)
         // ESP32 GPIO34-39 are input-only and have no internal pull resistors.
         .pull_up_en = !high && GPIO_IS_VALID_OUTPUT_GPIO(pin) ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
         .pull_down_en = high && GPIO_IS_VALID_OUTPUT_GPIO(pin) ? GPIO_PULLDOWN_ENABLE : GPIO_PULLDOWN_DISABLE,
-        .intr_type = level,
+        .intr_type = GPIO_INTR_DISABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&cfg));
+    // Stays off until the handler is in place. A line that is already active would otherwise
+    // interrupt forever with nothing to quiet it, and the watchdog resets the watch.
+    ESP_ERROR_CHECK(gpio_set_intr_type(pin, level));
     // Keep the normal pin config during light sleep instead of isolating it.
     gpio_sleep_sel_dis(pin);
     ESP_ERROR_CHECK(gpio_isr_handler_add(pin, irq_handler, (void *)(uintptr_t)evt));
