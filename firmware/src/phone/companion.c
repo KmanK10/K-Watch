@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "big_heap.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -65,7 +66,7 @@ static void on_chunk(const uint8_t *data, size_t len)
         return;
     }
     if (!s_in) {
-        s_in = malloc(MAX_MESSAGE + 1);
+        s_in = big_malloc(MAX_MESSAGE + 1);
         if (!s_in) {
             s_in_started = false;
             return;
@@ -81,7 +82,7 @@ static void on_chunk(const uint8_t *data, size_t len)
 
     if (flags & FLAG_END) {
         s_in_started = false;
-        char *msg = malloc(s_in_len + 1);
+        char *msg = big_malloc(s_in_len + 1);
         if (!msg) {
             return;
         }
@@ -278,7 +279,7 @@ bool companion_send(const char *json)
         ESP_LOGW(TAG, "outgoing message %u bytes, limit %u", (unsigned)len, (unsigned)MAX_MESSAGE);
         return false;
     }
-    char *copy = strdup(json);
+    char *copy = big_strdup(json);
     if (!copy) {
         return false;
     }

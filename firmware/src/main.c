@@ -9,6 +9,7 @@
 #include "board.h"
 #include "companion_api.h"
 #include "display.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -618,6 +619,9 @@ void app_main(void)
         ESP_LOGE(TAG, "running without Bluetooth");
     }
     settings_screen_set_phone_paired(phone_is_paired());
+    ESP_LOGI(TAG, "started, internal RAM %u free, %u lowest",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
 
     while (true) {
         TickType_t until_screen = run_screen();
