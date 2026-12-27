@@ -376,6 +376,18 @@ final class MessageTests: XCTestCase {
         XCTAssertTrue(payload.days.isEmpty)
     }
 
+    func testForecastCoversOnlyNearbyPlaces() throws {
+        let seattle = try sampleForecast()
+        XCTAssertTrue(seattle.covers(GeoPoint(latitude: 47.612, longitude: -122.332)))
+        // Bellevue is close enough that a coarse check would keep Seattle's name.
+        XCTAssertFalse(seattle.covers(GeoPoint(latitude: 47.61, longitude: -122.20)))
+        XCTAssertFalse(seattle.covers(GeoPoint(latitude: 47.64, longitude: -122.33)))
+
+        var unplaced = seattle
+        unplaced.lat = nil
+        XCTAssertFalse(unplaced.covers(GeoPoint(latitude: 47.61, longitude: -122.33)))
+    }
+
     private func sampleForecast() throws -> WeatherPayload {
         let forecast: [String: Any] = [
             "current": [

@@ -139,6 +139,11 @@ struct WeatherPayload: Equatable {
     var isStale: Bool {
         Date().timeIntervalSince1970 - Double(updated) > 30 * 60
     }
+
+    func covers(_ point: GeoPoint) -> Bool {
+        guard let lat, let lon else { return false }
+        return GeoPoint(latitude: lat, longitude: lon).isNear(point)
+    }
 }
 
 extension WeatherPayload: Codable {

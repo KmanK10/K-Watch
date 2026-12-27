@@ -1,8 +1,15 @@
+import CoreLocation
 import Foundation
 
 struct GeoPoint: Equatable {
     var latitude: Double
     var longitude: Double
+
+    /// Close enough to share a forecast and a city name. Fixes are only good to about 1 km.
+    func isNear(_ other: GeoPoint) -> Bool {
+        let here = CLLocation(latitude: latitude, longitude: longitude)
+        return here.distance(from: CLLocation(latitude: other.latitude, longitude: other.longitude)) < 1000
+    }
 }
 
 enum LocationAccess: Equatable {
